@@ -31,6 +31,8 @@ pub const LANDLOCK_ACCESS_NET_BIND_UDP: u32 = 4;
 pub const LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP: u32 = 8;
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u32 = 1;
 pub const LANDLOCK_SCOPE_SIGNAL: u32 = 2;
+pub const LANDLOCK_PERMISSION_NAMESPACE_USE: u32 = 1;
+pub const LANDLOCK_PERMISSION_CAPABILITY_USE: u32 = 2;
 pub type __s32 = ::std::os::raw::c_int;
 pub type __u64 = ::std::os::raw::c_ulonglong;
 #[repr(C)]
@@ -42,10 +44,11 @@ pub struct landlock_ruleset_attr {
     pub quiet_access_fs: __u64,
     pub quiet_access_net: __u64,
     pub quiet_scoped: __u64,
+    pub handled_permissions: __u64,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of landlock_ruleset_attr"][::std::mem::size_of::<landlock_ruleset_attr>() - 48usize];
+    ["Size of landlock_ruleset_attr"][::std::mem::size_of::<landlock_ruleset_attr>() - 56usize];
     ["Alignment of landlock_ruleset_attr"]
         [::std::mem::align_of::<landlock_ruleset_attr>() - 8usize];
     ["Offset of field: landlock_ruleset_attr::handled_access_fs"]
@@ -60,9 +63,13 @@ const _: () = {
         [::std::mem::offset_of!(landlock_ruleset_attr, quiet_access_net) - 32usize];
     ["Offset of field: landlock_ruleset_attr::quiet_scoped"]
         [::std::mem::offset_of!(landlock_ruleset_attr, quiet_scoped) - 40usize];
+    ["Offset of field: landlock_ruleset_attr::handled_permissions"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, handled_permissions) - 48usize];
 };
 pub const landlock_rule_type_LANDLOCK_RULE_PATH_BENEATH: landlock_rule_type = 1;
 pub const landlock_rule_type_LANDLOCK_RULE_NET_PORT: landlock_rule_type = 2;
+pub const landlock_rule_type_LANDLOCK_RULE_NAMESPACE: landlock_rule_type = 3;
+pub const landlock_rule_type_LANDLOCK_RULE_CAPABILITY: landlock_rule_type = 4;
 pub type landlock_rule_type = ::std::os::raw::c_uint;
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
@@ -96,4 +103,43 @@ const _: () = {
         [::std::mem::offset_of!(landlock_net_port_attr, allowed_access) - 0usize];
     ["Offset of field: landlock_net_port_attr::port"]
         [::std::mem::offset_of!(landlock_net_port_attr, port) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_namespace_attr {
+    pub permissions: __u64,
+    pub allowed_namespace_types: __u64,
+    pub quiet_namespace_types: __u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_namespace_attr"][::std::mem::size_of::<landlock_namespace_attr>() - 24usize];
+    ["Alignment of landlock_namespace_attr"]
+        [::std::mem::align_of::<landlock_namespace_attr>() - 8usize];
+    ["Offset of field: landlock_namespace_attr::permissions"]
+        [::std::mem::offset_of!(landlock_namespace_attr, permissions) - 0usize];
+    ["Offset of field: landlock_namespace_attr::allowed_namespace_types"]
+        [::std::mem::offset_of!(landlock_namespace_attr, allowed_namespace_types) - 8usize];
+    ["Offset of field: landlock_namespace_attr::quiet_namespace_types"]
+        [::std::mem::offset_of!(landlock_namespace_attr, quiet_namespace_types) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_capability_attr {
+    pub permissions: __u64,
+    pub allowed_capabilities: __u64,
+    pub quiet_capabilities: __u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_capability_attr"]
+        [::std::mem::size_of::<landlock_capability_attr>() - 24usize];
+    ["Alignment of landlock_capability_attr"]
+        [::std::mem::align_of::<landlock_capability_attr>() - 8usize];
+    ["Offset of field: landlock_capability_attr::permissions"]
+        [::std::mem::offset_of!(landlock_capability_attr, permissions) - 0usize];
+    ["Offset of field: landlock_capability_attr::allowed_capabilities"]
+        [::std::mem::offset_of!(landlock_capability_attr, allowed_capabilities) - 8usize];
+    ["Offset of field: landlock_capability_attr::quiet_capabilities"]
+        [::std::mem::offset_of!(landlock_capability_attr, quiet_capabilities) - 16usize];
 };
