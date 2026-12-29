@@ -283,8 +283,10 @@ impl RestrictSelf {
     /// If `no_new_privs` is configured (default), also calls
     /// `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` first, since the kernel
     /// requires `no_new_privs` (or `CAP_SYS_ADMIN`) for
-    /// `landlock_restrict_self()`.  See
-    /// [`no_new_privs()`](Self::no_new_privs) to opt out.
+    /// `landlock_restrict_self()`.  `LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS`
+    /// ([ABI v11](crate::ABI::V11)) cannot replace this call because it
+    /// requires a ruleset.  See [`no_new_privs()`](Self::no_new_privs) to
+    /// opt out.
     ///
     /// Returns a [`RestrictSelfStatus`] with the Landlock support status.
     /// Skips the restrict_self syscall if no flags are enforceable.

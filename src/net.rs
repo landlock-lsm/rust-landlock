@@ -82,7 +82,9 @@ impl Access for AccessNet {
             ABI::V4 | ABI::V5 | ABI::V6 | ABI::V7 | ABI::V8 | ABI::V9 => {
                 AccessNet::BindTcp | AccessNet::ConnectTcp
             }
-            ABI::V10 => Self::from_all(ABI::V9) | AccessNet::BindUdp | AccessNet::ConnectSendUdp,
+            ABI::V10 | ABI::V11 => {
+                Self::from_all(ABI::V9) | AccessNet::BindUdp | AccessNet::ConnectSendUdp
+            }
         }
     }
 }
