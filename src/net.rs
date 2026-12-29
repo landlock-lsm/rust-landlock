@@ -83,7 +83,7 @@ impl Access for AccessNet {
             ABI::V4 | ABI::V5 | ABI::V6 | ABI::V7 | ABI::V8 | ABI::V9 => {
                 AccessNet::BindTcp | AccessNet::ConnectTcp
             }
-            ABI::V10 | ABI::V11 => {
+            ABI::V10 | ABI::V11 | ABI::V12 => {
                 Self::from_all(ABI::V9) | AccessNet::BindUdp | AccessNet::ConnectSendUdp
             }
         }
@@ -100,6 +100,7 @@ fn access_net_from_all() {
     assert_eq!(AccessNet::from_all(ABI::V9), tcp);
     assert_eq!(AccessNet::from_all(ABI::V10), tcp | udp);
     assert_eq!(AccessNet::from_all(ABI::V11), tcp | udp);
+    assert_eq!(AccessNet::from_all(ABI::V12), tcp | udp);
 }
 
 impl HandledAccess for AccessNet {}

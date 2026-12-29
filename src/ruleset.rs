@@ -7,7 +7,7 @@ use crate::prctl::try_set_no_new_privs;
 use crate::restrict_self::private::RestrictSelfFlagsState;
 use crate::{
     uapi, AccessFs, AccessNet, AddRuleError, AddRulesError, BitFlags, CompatLevel, CompatState,
-    Compatibility, Compatible, CreateRulesetError, HandledAccess, LandlockStatus,
+    Compatibility, Compatible, CreateRulesetError, HandledAccess, LandlockStatus, Permission,
     PrivateHandledAccess, PrivateQuietHandledAccess, QuietHandledAccess, RestrictSelfAttr,
     RestrictSelfError, RulesetError, Scope, ScopeError, TryCompat, ABI,
 };
@@ -223,6 +223,7 @@ pub struct Ruleset {
     pub(crate) fs: RulesetMasks<AccessFs, Requested>,
     pub(crate) net: RulesetMasks<AccessNet, Requested>,
     pub(crate) scoped: RulesetMasks<Scope, Requested>,
+    pub(crate) permissions: RulesetMasks<Permission, Requested>,
     pub(crate) compat: Compatibility,
 }
 
@@ -233,6 +234,7 @@ impl From<Compatibility> for Ruleset {
             fs: Default::default(),
             net: Default::default(),
             scoped: Default::default(),
+            permissions: Default::default(),
             compat,
         }
     }
@@ -432,6 +434,7 @@ impl Ruleset {
                         !self.fs.access.is_empty()
                             || !self.net.access.is_empty()
                             || !self.scoped.access.is_empty()
+                            || !self.permissions.access.is_empty()
                     );
 
                     // CompatState::No should be handled as CompatState::Dummy because it is not
@@ -449,12 +452,14 @@ impl Ruleset {
                     let effective_fs = self.fs.resolve(abi);
                     let effective_net = self.net.resolve(abi);
                     let effective_scoped = self.scoped.resolve(abi);
+                    let effective_permissions = self.permissions.resolve(abi);
                     // There is at least one effective handled access.
                     #[cfg(test)]
                     assert!(
                         !effective_fs.access.is_empty()
                             || !effective_net.access.is_empty()
                             || !effective_scoped.access.is_empty()
+                            || !effective_permissions.access.is_empty()
                     );
 
                     let attr = uapi::landlock_ruleset_attr {
@@ -464,7 +469,7 @@ impl Ruleset {
                         quiet_access_fs: effective_fs.quiet.bits(),
                         quiet_access_net: effective_net.quiet.bits(),
                         quiet_scoped: effective_scoped.quiet.bits(),
-                        handled_permissions: 0,
+                        handled_permissions: effective_permissions.access.bits(),
                     };
                     match unsafe { uapi::landlock_create_ruleset(&attr, size_of_val(&attr), 0) } {
                         fd if fd >= 0 => Ok(RulesetCreated::new(
@@ -1323,6 +1328,7 @@ pub struct RulesetCreated {
     no_new_privs: bool,
     pub(crate) fs: RulesetMasks<AccessFs, Requested>,
     pub(crate) net: RulesetMasks<AccessNet, Requested>,
+    pub(crate) permissions: RulesetMasks<Permission, Requested>,
     requested_restrict_self_flags: u32,
     actual_restrict_self_flags: u32,
     compat: Compatibility,
@@ -1336,6 +1342,7 @@ impl RulesetCreated {
             assert!(!matches!(ruleset.compat.state, CompatState::Init));
             assert!(ruleset.fs.access.contains(ruleset.fs.quiet));
             assert!(ruleset.net.access.contains(ruleset.net.quiet));
+            assert!(ruleset.permissions.quiet.is_empty());
         }
 
         RulesetCreated {
@@ -1343,6 +1350,7 @@ impl RulesetCreated {
             no_new_privs: true,
             fs: ruleset.fs,
             net: ruleset.net,
+            permissions: ruleset.permissions,
             requested_restrict_self_flags: 0,
             actual_restrict_self_flags: 0,
             compat: ruleset.compat,
@@ -1438,6 +1446,7 @@ impl RulesetCreated {
             no_new_privs: self.no_new_privs,
             fs: self.fs,
             net: self.net,
+            permissions: self.permissions,
             requested_restrict_self_flags: self.requested_restrict_self_flags,
             actual_restrict_self_flags: self.actual_restrict_self_flags,
             compat: self.compat,

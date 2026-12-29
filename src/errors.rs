@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::{
-    Access, AccessFs, AccessNet, BitFlags, HandledAccess, PrivateHandledAccess, RestrictSelfFlag,
-    Scope, SyscallFlag,
+    Access, AccessFs, AccessNet, BitFlags, HandledAccess, Permission, PrivateHandledAccess,
+    RestrictSelfFlag, Scope, SyscallFlag,
 };
 use libc::c_int;
 use std::io;
@@ -79,6 +79,8 @@ pub enum HandleAccessesError {
     Fs(HandleAccessError<AccessFs>),
     #[error(transparent)]
     Net(HandleAccessError<AccessNet>),
+    #[error(transparent)]
+    Permission(HandleAccessError<Permission>),
 }
 
 // Generically implement for all the handled access implementations rather than for the cases
@@ -171,6 +173,8 @@ pub enum AddRulesError {
     Fs(AddRuleError<AccessFs>),
     #[error(transparent)]
     Net(AddRuleError<AccessNet>),
+    #[error(transparent)]
+    Permission(AddRuleError<Permission>),
 }
 
 #[derive(Debug, Error)]
@@ -331,6 +335,12 @@ fn _test_ruleset_errno(expected_errno: c_int) {
         source: Error::from_raw_os_error(expected_errno),
     }));
     assert_eq!(*Errno::from(add_rules_net_err), expected_errno);
+
+    let add_rules_permission_err =
+        RulesetError::AddRules(AddRulesError::Permission(AddRuleError::AddRuleCall {
+            source: Error::from_raw_os_error(expected_errno),
+        }));
+    assert_eq!(*Errno::from(add_rules_permission_err), expected_errno);
 
     let add_rules_other_err =
         RulesetError::AddRules(AddRulesError::Fs(AddRuleError::UnhandledAccess {

@@ -29,8 +29,8 @@
 //!
 //! # Current limitations
 //!
-//! This crate exposes the Landlock features available as of Linux 7.3
-//! (Landlock [ABI v11](ABI::V11))
+//! This crate exposes the Landlock features available as of Linux 7.4
+//! (Landlock [ABI v12](ABI::V12))
 //! and then inherits some [kernel limitations](https://www.kernel.org/doc/html/latest/userspace-api/landlock.html#current-limitations)
 //! that will be addressed with future kernel releases
 //! (e.g., arbitrary mounts are always denied).
@@ -110,6 +110,7 @@ pub use errors::{
 pub use flags::{RestrictSelfFlag, SyscallFlag};
 pub use fs::{path_beneath_rules, AccessFs, PathBeneath, PathFd};
 pub use net::{AccessNet, NetPort};
+pub use permission::{CapabilityRule, NamespaceRule, Permission};
 pub use restrict_self::{RestrictSelf, RestrictSelfAttr, RestrictSelfStatus};
 pub use ruleset::{
     QuietRule, RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
@@ -135,6 +136,7 @@ mod errors;
 mod flags;
 mod fs;
 mod net;
+mod permission;
 mod prctl;
 mod restrict_self;
 mod ruleset;
@@ -148,6 +150,7 @@ mod private {
     impl Sealed for crate::AccessFs {}
     impl Sealed for crate::AccessNet {}
     impl Sealed for crate::Scope {}
+    impl Sealed for crate::Permission {}
     impl Sealed for crate::RestrictSelfFlag {}
 }
 
@@ -1021,6 +1024,126 @@ mod tests {
             })
             .join()
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn abi_v12_permissions() {
+        // Permission flags first appear in ABI v12, with no adjacent lower
+        // handled access to combine them with.  Test them alone (including
+        // both allow and quiet-only rules), like abi_v2_refer_only.
+        const CAP_CHOWN: u64 = 1u64 << 0;
+        const CAP_SYS_ADMIN: u64 = 1u64 << 21;
+
+        check_ruleset_support(
+            ABI::V12,
+            Some(ABI::V12),
+            move |ruleset: Ruleset| -> _ {
+                Ok(ruleset
+                    .handle_access(Permission::from_all(ABI::V12))?
+                    .create()?
+                    .add_rule(NamespaceRule::new(libc::CLONE_NEWUTS as u64))?
+                    .add_rule(
+                        NamespaceRule::new(0).quiet_namespace_types(libc::CLONE_NEWNET as u64),
+                    )?
+                    .add_rule(CapabilityRule::new(CAP_CHOWN))?
+                    .add_rule(CapabilityRule::new(0).quiet_capabilities(CAP_SYS_ADMIN))?
+                    .restrict_self()?)
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn abi_v12_namespace_and_capability_enforcement() {
+        use crate::compat::TEST_ABI;
+
+        if *TEST_ABI < ABI::V12 {
+            return;
+        }
+
+        const CAP_SYS_ADMIN: u64 = 1u64 << 21;
+        const SKIP: i32 = 77;
+
+        // Scenario 0: empty allow-lists deny both sethostname (CAP_SYS_ADMIN) and CLONE_NEWUSER.
+        // Scenario 1: allowing CAP_SYS_ADMIN permits sethostname while still denying CLONE_NEWUSER.
+        // Scenario 2: allowing CLONE_NEWUSER permits nested userns while still denying sethostname.
+        for (scenario, allow_cap_sys_admin, allow_userns) in
+            [(0, false, false), (1, true, false), (2, false, true)]
+        {
+            match unsafe { libc::fork() } {
+                -1 => panic!("fork() failed: {}", std::io::Error::last_os_error()),
+                0 => {
+                    let code = std::panic::catch_unwind(|| {
+                        let uid = unsafe { libc::geteuid() };
+                        let gid = unsafe { libc::getegid() };
+                        // Enter a user + UTS namespace first so the child holds CAP_SYS_ADMIN
+                        // in that namespace; any later denial comes from Landlock, not DAC.
+                        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS) } != 0 {
+                            let err = std::io::Error::last_os_error();
+                            if matches!(
+                                err.raw_os_error(),
+                                Some(libc::EPERM | libc::EACCES | libc::ENOSPC | libc::EINVAL)
+                            ) {
+                                // Unprivileged user namespaces may be restricted by AppArmor
+                                // (kernel.apparmor_restrict_unprivileged_userns=1), sysctls,
+                                // or container/kernel limits.
+                                return SKIP;
+                            }
+                            return 2;
+                        }
+                        if std::fs::write("/proc/self/setgroups", "deny\n").is_err()
+                            || std::fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).is_err()
+                            || std::fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).is_err()
+                        {
+                            return 2;
+                        }
+
+                        let mut ruleset = Ruleset::default()
+                            .handle_access(Permission::from_all(ABI::V12))
+                            .unwrap()
+                            .create()
+                            .unwrap();
+                        if allow_cap_sys_admin {
+                            ruleset = ruleset
+                                .add_rule(CapabilityRule::new(CAP_SYS_ADMIN))
+                                .unwrap();
+                        }
+                        if allow_userns {
+                            ruleset = ruleset
+                                .add_rule(NamespaceRule::new(libc::CLONE_NEWUSER as u64))
+                                .unwrap();
+                        }
+                        ruleset.restrict_self().unwrap();
+
+                        let named_ok =
+                            unsafe { libc::sethostname(b"landlock".as_ptr().cast(), 8) } == 0;
+                        let nested_ok = unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0;
+                        if named_ok == allow_cap_sys_admin && nested_ok == allow_userns {
+                            0
+                        } else {
+                            1
+                        }
+                    })
+                    .unwrap_or(3);
+                    unsafe { libc::_exit(code) };
+                }
+                pid => {
+                    let mut wstatus: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid, &mut wstatus, 0) };
+                    assert_eq!(ret, pid);
+                    assert!(libc::WIFEXITED(wstatus));
+                    let status = libc::WEXITSTATUS(wstatus);
+                    if status == SKIP {
+                        eprintln!(
+                            "Skipping abi_v12_namespace_and_capability_enforcement: \
+                             unprivileged user namespaces unavailable"
+                        );
+                        return;
+                    }
+                    assert_eq!(status, 0, "abi_v12 scenario={scenario}");
+                }
+            }
         }
     }
 }
