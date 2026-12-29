@@ -8,8 +8,8 @@ use crate::restrict_self::private::RestrictSelfFlagsState;
 use crate::{
     uapi, AccessFs, AccessNet, AddRuleError, AddRulesError, BitFlags, CompatLevel, CompatState,
     Compatibility, Compatible, CreateRulesetError, HandledAccess, LandlockStatus,
-    PrivateHandledAccess, RestrictSelfAttr, RestrictSelfError, RulesetError, Scope, ScopeError,
-    TryCompat, ABI,
+    PrivateHandledAccess, PrivateQuietHandledAccess, QuietHandledAccess, RestrictSelfAttr,
+    RestrictSelfError, RulesetError, Scope, ScopeError, TryCompat, ABI,
 };
 use std::io::Error;
 use std::mem::size_of_val;
@@ -31,10 +31,22 @@ where
     /// configured with [`RulesetAttr::quiet_access()`].  This is supported since Landlock ABI v10.
     /// If compatibility handling removes every quiet access in the category, quieting has no
     /// effect and a rule without allowed accesses is ignored.
-    fn quiet(mut self, quiet: bool) -> Self {
+    fn quiet(mut self, quiet: bool) -> Self
+    where
+        Self: QuietRule<T>,
+    {
         self.set_quiet(quiet);
         self
     }
+}
+
+/// A rule that supports the per-rule `LANDLOCK_ADD_RULE_QUIET` flag via [`Rule::quiet()`].
+///
+/// This trait is sealed and cannot be implemented outside of this crate.
+pub trait QuietRule<T>: Rule<T> + PrivateQuietRule<T>
+where
+    T: HandledAccess,
+{
 }
 
 /// Kernel support and ruleset effectiveness for quiet rules.
@@ -61,11 +73,19 @@ where
 
     fn check_consistency(&self, ruleset: &RulesetCreated) -> Result<(), AddRulesError>;
 
+    fn set_quiet_compatibility(&mut self, _compatibility: QuietRuleCompatibility) {}
+
+    fn add_rule_flags(&self) -> u32 {
+        0
+    }
+}
+
+// PrivateQuietRule is not public outside this crate.
+pub trait PrivateQuietRule<T>: PrivateRule<T>
+where
+    T: HandledAccess,
+{
     fn set_quiet(&mut self, quiet: bool);
-
-    fn set_quiet_compatibility(&mut self, compatibility: QuietRuleCompatibility);
-
-    fn add_rule_flags(&self) -> u32;
 }
 
 /// Enforcement status of a ruleset.
@@ -526,7 +546,7 @@ pub trait RulesetAttr: Sized + AsMut<Ruleset> + Compatible {
     fn quiet_access<T, U>(mut self, access: T) -> Result<Self, RulesetError>
     where
         T: Into<BitFlags<U>>,
-        U: HandledAccess + PrivateHandledAccess,
+        U: QuietHandledAccess + PrivateQuietHandledAccess,
     {
         U::ruleset_quiet_access(self.as_mut(), access.into())?;
         Ok(self)

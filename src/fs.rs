@@ -5,7 +5,8 @@ use crate::ruleset::QuietRuleCompatibility;
 use crate::{
     uapi, Access, AddRuleError, AddRulesError, CompatError, CompatLevel, CompatResult, CompatState,
     Compatible, HandleAccessError, HandleAccessesError, HandledAccess, PathBeneathError,
-    PathFdError, PrivateHandledAccess, PrivateRule, Rule, Ruleset, RulesetCreated, RulesetError,
+    PathFdError, PrivateHandledAccess, PrivateQuietHandledAccess, PrivateQuietRule, PrivateRule,
+    QuietHandledAccess, QuietRule, Rule, Ruleset, RulesetCreated, RulesetError,
     TailoredCompatLevel, TryCompat, ABI,
 };
 use enumflags2::{bitflags, make_bitflags, BitFlags};
@@ -181,6 +182,8 @@ fn consistent_access_fs_rw() {
 
 impl HandledAccess for AccessFs {}
 
+impl QuietHandledAccess for AccessFs {}
+
 impl PrivateHandledAccess for AccessFs {
     fn ruleset_handle_access(
         ruleset: &mut Ruleset,
@@ -189,17 +192,6 @@ impl PrivateHandledAccess for AccessFs {
         ruleset
             .fs
             .request(access, &mut ruleset.compat)
-            .map_err(HandleAccessError::Compat)?;
-        Ok(())
-    }
-
-    fn ruleset_quiet_access(
-        ruleset: &mut Ruleset,
-        access: BitFlags<Self>,
-    ) -> Result<(), HandleAccessesError> {
-        ruleset
-            .fs
-            .request_quiet(access, &mut ruleset.compat)
             .map_err(HandleAccessError::Compat)?;
         Ok(())
     }
@@ -214,6 +206,19 @@ impl PrivateHandledAccess for AccessFs {
 
     fn into_handle_accesses_error(error: HandleAccessError<Self>) -> HandleAccessesError {
         HandleAccessesError::Fs(error)
+    }
+}
+
+impl PrivateQuietHandledAccess for AccessFs {
+    fn ruleset_quiet_access(
+        ruleset: &mut Ruleset,
+        access: BitFlags<Self>,
+    ) -> Result<(), HandleAccessesError> {
+        ruleset
+            .fs
+            .request_quiet(access, &mut ruleset.compat)
+            .map_err(HandleAccessError::Compat)?;
+        Ok(())
     }
 }
 
@@ -480,6 +485,17 @@ fn path_beneath_compatibility() {
 // of doing it generically.
 impl<F> Rule<AccessFs> for PathBeneath<F> where F: AsFd {}
 
+impl<F> QuietRule<AccessFs> for PathBeneath<F> where F: AsFd {}
+
+impl<F> PrivateQuietRule<AccessFs> for PathBeneath<F>
+where
+    F: AsFd,
+{
+    fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
+}
+
 impl<F> PrivateRule<AccessFs> for PathBeneath<F>
 where
     F: AsFd,
@@ -508,10 +524,6 @@ where
             return Err(AddRuleError::<AccessFs>::MissingQuietAccess.into());
         }
         Ok(())
-    }
-
-    fn set_quiet(&mut self, quiet: bool) {
-        self.quiet = quiet;
     }
 
     fn set_quiet_compatibility(&mut self, compatibility: QuietRuleCompatibility) {

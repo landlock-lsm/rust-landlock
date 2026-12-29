@@ -98,7 +98,7 @@
 #[macro_use]
 extern crate lazy_static;
 
-pub use access::{Access, HandledAccess};
+pub use access::{Access, HandledAccess, QuietHandledAccess};
 pub use compat::{CompatLevel, Compatible, LandlockStatus, ABI};
 pub use enumflags2::{make_bitflags, BitFlags};
 pub use errata::Erratum;
@@ -112,14 +112,14 @@ pub use fs::{path_beneath_rules, AccessFs, PathBeneath, PathFd};
 pub use net::{AccessNet, NetPort};
 pub use restrict_self::{RestrictSelf, RestrictSelfAttr, RestrictSelfStatus};
 pub use ruleset::{
-    RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
+    QuietRule, RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
     RulesetStatus,
 };
 pub use scope::Scope;
 
-use access::PrivateHandledAccess;
+use access::{PrivateHandledAccess, PrivateQuietHandledAccess};
 use compat::{CompatResult, CompatState, Compatibility, TailoredCompatLevel, TryCompat};
-use ruleset::PrivateRule;
+use ruleset::{PrivateQuietRule, PrivateRule};
 
 #[cfg(test)]
 use compat::{can_emulate, get_errno_from_landlock_status};
