@@ -442,6 +442,7 @@ impl Ruleset {
                         quiet_access_fs: effective_fs.quiet.bits(),
                         quiet_access_net: effective_net.quiet.bits(),
                         quiet_scoped: effective_scoped.quiet.bits(),
+                        handled_permissions: 0,
                     };
                     match unsafe { uapi::landlock_create_ruleset(&attr, size_of_val(&attr), 0) } {
                         fd if fd >= 0 => Ok(RulesetCreated::new(

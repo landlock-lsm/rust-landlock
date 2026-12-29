@@ -7,6 +7,7 @@ pub const LANDLOCK_RESTRICT_SELF_LOG_SAME_EXEC_OFF: u32 = 1;
 pub const LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON: u32 = 2;
 pub const LANDLOCK_RESTRICT_SELF_LOG_SUBDOMAINS_OFF: u32 = 4;
 pub const LANDLOCK_RESTRICT_SELF_TSYNC: u32 = 8;
+pub const LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS: u32 = 16;
 pub const LANDLOCK_ACCESS_FS_EXECUTE: u32 = 1;
 pub const LANDLOCK_ACCESS_FS_WRITE_FILE: u32 = 2;
 pub const LANDLOCK_ACCESS_FS_READ_FILE: u32 = 4;
@@ -30,6 +31,8 @@ pub const LANDLOCK_ACCESS_NET_BIND_UDP: u32 = 4;
 pub const LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP: u32 = 8;
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u32 = 1;
 pub const LANDLOCK_SCOPE_SIGNAL: u32 = 2;
+pub const LANDLOCK_PERMISSION_NAMESPACE_USE: u32 = 1;
+pub const LANDLOCK_PERMISSION_CAPABILITY_USE: u32 = 2;
 pub type __s32 = ::std::os::raw::c_int;
 pub type __u64 = ::std::os::raw::c_ulonglong;
 #[repr(C)]
@@ -41,6 +44,7 @@ pub struct landlock_ruleset_attr {
     pub quiet_access_fs: __u64,
     pub quiet_access_net: __u64,
     pub quiet_scoped: __u64,
+    pub handled_permissions: __u64,
 }
 #[test]
 fn bindgen_test_layout_landlock_ruleset_attr() {
@@ -49,7 +53,7 @@ fn bindgen_test_layout_landlock_ruleset_attr() {
     let ptr = UNINIT.as_ptr();
     assert_eq!(
         ::std::mem::size_of::<landlock_ruleset_attr>(),
-        48usize,
+        56usize,
         "Size of landlock_ruleset_attr"
     );
     assert_eq!(
@@ -87,9 +91,16 @@ fn bindgen_test_layout_landlock_ruleset_attr() {
         40usize,
         "Offset of field: landlock_ruleset_attr::quiet_scoped"
     );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).handled_permissions) as usize - ptr as usize },
+        48usize,
+        "Offset of field: landlock_ruleset_attr::handled_permissions"
+    );
 }
 pub const landlock_rule_type_LANDLOCK_RULE_PATH_BENEATH: landlock_rule_type = 1;
 pub const landlock_rule_type_LANDLOCK_RULE_NET_PORT: landlock_rule_type = 2;
+pub const landlock_rule_type_LANDLOCK_RULE_NAMESPACE: landlock_rule_type = 3;
+pub const landlock_rule_type_LANDLOCK_RULE_CAPABILITY: landlock_rule_type = 4;
 pub type landlock_rule_type = ::std::os::raw::c_uint;
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
@@ -153,5 +164,81 @@ fn bindgen_test_layout_landlock_net_port_attr() {
         unsafe { ::std::ptr::addr_of!((*ptr).port) as usize - ptr as usize },
         8usize,
         "Offset of field: landlock_net_port_attr::port"
+    );
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_namespace_attr {
+    pub permissions: __u64,
+    pub allowed_namespace_types: __u64,
+    pub quiet_namespace_types: __u64,
+}
+#[test]
+fn bindgen_test_layout_landlock_namespace_attr() {
+    const UNINIT: ::std::mem::MaybeUninit<landlock_namespace_attr> =
+        ::std::mem::MaybeUninit::uninit();
+    let ptr = UNINIT.as_ptr();
+    assert_eq!(
+        ::std::mem::size_of::<landlock_namespace_attr>(),
+        24usize,
+        "Size of landlock_namespace_attr"
+    );
+    assert_eq!(
+        ::std::mem::align_of::<landlock_namespace_attr>(),
+        8usize,
+        "Alignment of landlock_namespace_attr"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).permissions) as usize - ptr as usize },
+        0usize,
+        "Offset of field: landlock_namespace_attr::permissions"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).allowed_namespace_types) as usize - ptr as usize },
+        8usize,
+        "Offset of field: landlock_namespace_attr::allowed_namespace_types"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).quiet_namespace_types) as usize - ptr as usize },
+        16usize,
+        "Offset of field: landlock_namespace_attr::quiet_namespace_types"
+    );
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_capability_attr {
+    pub permissions: __u64,
+    pub allowed_capabilities: __u64,
+    pub quiet_capabilities: __u64,
+}
+#[test]
+fn bindgen_test_layout_landlock_capability_attr() {
+    const UNINIT: ::std::mem::MaybeUninit<landlock_capability_attr> =
+        ::std::mem::MaybeUninit::uninit();
+    let ptr = UNINIT.as_ptr();
+    assert_eq!(
+        ::std::mem::size_of::<landlock_capability_attr>(),
+        24usize,
+        "Size of landlock_capability_attr"
+    );
+    assert_eq!(
+        ::std::mem::align_of::<landlock_capability_attr>(),
+        8usize,
+        "Alignment of landlock_capability_attr"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).permissions) as usize - ptr as usize },
+        0usize,
+        "Offset of field: landlock_capability_attr::permissions"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).allowed_capabilities) as usize - ptr as usize },
+        8usize,
+        "Offset of field: landlock_capability_attr::allowed_capabilities"
+    );
+    assert_eq!(
+        unsafe { ::std::ptr::addr_of!((*ptr).quiet_capabilities) as usize - ptr as usize },
+        16usize,
+        "Offset of field: landlock_capability_attr::quiet_capabilities"
     );
 }
