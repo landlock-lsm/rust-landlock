@@ -9,7 +9,8 @@
 //! Key differences from the [`Access`](crate::Access) pattern:
 //!
 //! - Access types ([`AccessFs`](crate::AccessFs), [`AccessNet`](crate::AccessNet),
-//!   [`Scope`](crate::Scope)) operate on **sets** of rights passed as
+//!   [`Scope`](crate::Scope), [`Permission`](crate::Permission)) operate on
+//!   **sets** of rights passed as
 //!   [`BitFlags<T>`](enumflags2::BitFlags), where the compat result can be Full,
 //!   Partial, or No depending on which bits are supported.  They use the
 //!   [`TryCompat`](crate::TryCompat) trait and the full
@@ -100,11 +101,11 @@ pub(crate) trait SyscallFlagExt: SyscallFlag {
 
 /// Identifies a configuration flag for the `landlock_restrict_self()` syscall.
 ///
-/// Unlike access rights ([`AccessFs`](crate::AccessFs), [`AccessNet`](crate::AccessNet))
-/// and scopes ([`Scope`](crate::Scope)), these flags are not passed to
-/// `landlock_create_ruleset()` but to `landlock_restrict_self()`.  They control
-/// audit logging behavior and thread synchronization rather than access
-/// restrictions.
+/// Unlike access rights ([`AccessFs`](crate::AccessFs), [`AccessNet`](crate::AccessNet)),
+/// scopes ([`Scope`](crate::Scope)) and permissions ([`Permission`](crate::Permission)),
+/// these flags are not passed to `landlock_create_ruleset()` but to
+/// `landlock_restrict_self()`.  They control audit logging behavior and thread
+/// synchronization rather than access restrictions.
 ///
 /// Each flag is set through a dedicated boolean method on
 /// [`RulesetCreatedAttr`](crate::RulesetCreatedAttr) or

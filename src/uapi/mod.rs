@@ -30,9 +30,13 @@ mod landlock;
 
 #[rustfmt::skip]
 pub use self::landlock::{
+    landlock_capability_attr,
+    landlock_namespace_attr,
     landlock_net_port_attr,
     landlock_path_beneath_attr,
     landlock_rule_type,
+    landlock_rule_type_LANDLOCK_RULE_CAPABILITY,
+    landlock_rule_type_LANDLOCK_RULE_NAMESPACE,
     landlock_rule_type_LANDLOCK_RULE_NET_PORT,
     landlock_rule_type_LANDLOCK_RULE_PATH_BENEATH,
     landlock_ruleset_attr,
@@ -60,6 +64,8 @@ pub use self::landlock::{
     LANDLOCK_ADD_RULE_QUIET,
     LANDLOCK_CREATE_RULESET_VERSION,
     LANDLOCK_CREATE_RULESET_ERRATA,
+    LANDLOCK_PERMISSION_NAMESPACE_USE,
+    LANDLOCK_PERMISSION_CAPABILITY_USE,
     LANDLOCK_RESTRICT_SELF_LOG_SAME_EXEC_OFF,
     LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON,
     LANDLOCK_RESTRICT_SELF_LOG_SUBDOMAINS_OFF,

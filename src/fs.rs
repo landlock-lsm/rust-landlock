@@ -5,8 +5,8 @@ use crate::ruleset::QuietRuleCompatibility;
 use crate::{
     uapi, Access, AddRuleError, AddRulesError, CompatError, CompatLevel, CompatResult, CompatState,
     Compatible, HandleAccessError, HandleAccessesError, HandledAccess, PathBeneathError,
-    PathFdError, PrivateHandledAccess, PrivateRule, Rule, Ruleset, RulesetCreated, RulesetError,
-    TailoredCompatLevel, TryCompat, ABI,
+    PathFdError, PrivateHandledAccess, PrivateQuietAccess, PrivateRule, QuietAccess, Rule, Ruleset,
+    RulesetCreated, RulesetError, TailoredCompatLevel, TryCompat, ABI,
 };
 use enumflags2::{bitflags, make_bitflags, BitFlags};
 use std::ffi::CString;
@@ -125,7 +125,8 @@ impl AccessFs {
             | ABI::V8
             | ABI::V9
             | ABI::V10
-            | ABI::V11 => {
+            | ABI::V11
+            | ABI::V12 => {
                 make_bitflags!(AccessFs::{
                     Execute
                     | ReadFile
@@ -156,7 +157,9 @@ impl AccessFs {
             ABI::V2 => Self::from_write(ABI::V1) | AccessFs::Refer,
             ABI::V3 | ABI::V4 => Self::from_write(ABI::V2) | AccessFs::Truncate,
             ABI::V5 | ABI::V6 | ABI::V7 | ABI::V8 => Self::from_write(ABI::V4) | AccessFs::IoctlDev,
-            ABI::V9 | ABI::V10 | ABI::V11 => Self::from_write(ABI::V8) | AccessFs::ResolveUnix,
+            ABI::V9 | ABI::V10 | ABI::V11 | ABI::V12 => {
+                Self::from_write(ABI::V8) | AccessFs::ResolveUnix
+            }
         }
     }
 
@@ -181,6 +184,8 @@ fn consistent_access_fs_rw() {
 
 impl HandledAccess for AccessFs {}
 
+impl QuietAccess for AccessFs {}
+
 impl PrivateHandledAccess for AccessFs {
     fn ruleset_handle_access(
         ruleset: &mut Ruleset,
@@ -189,17 +194,6 @@ impl PrivateHandledAccess for AccessFs {
         ruleset
             .fs
             .request(access, &mut ruleset.compat)
-            .map_err(HandleAccessError::Compat)?;
-        Ok(())
-    }
-
-    fn ruleset_quiet_access(
-        ruleset: &mut Ruleset,
-        access: BitFlags<Self>,
-    ) -> Result<(), HandleAccessesError> {
-        ruleset
-            .fs
-            .request_quiet(access, &mut ruleset.compat)
             .map_err(HandleAccessError::Compat)?;
         Ok(())
     }
@@ -214,6 +208,19 @@ impl PrivateHandledAccess for AccessFs {
 
     fn into_handle_accesses_error(error: HandleAccessError<Self>) -> HandleAccessesError {
         HandleAccessesError::Fs(error)
+    }
+}
+
+impl PrivateQuietAccess for AccessFs {
+    fn ruleset_quiet_access(
+        ruleset: &mut Ruleset,
+        access: BitFlags<Self>,
+    ) -> Result<(), HandleAccessesError> {
+        ruleset
+            .fs
+            .request_quiet(access, &mut ruleset.compat)
+            .map_err(HandleAccessError::Compat)?;
+        Ok(())
     }
 }
 

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::{
-    Access, AccessFs, AccessNet, BitFlags, HandledAccess, PrivateHandledAccess, RestrictSelfFlag,
-    Scope, SyscallFlag,
+    Access, AccessFs, AccessNet, BitFlags, HandledAccess, Permission, PrivateHandledAccess,
+    RestrictSelfFlag, Scope, SyscallFlag,
 };
 use libc::c_int;
 use std::io;
@@ -79,6 +79,8 @@ pub enum HandleAccessesError {
     Fs(HandleAccessError<AccessFs>),
     #[error(transparent)]
     Net(HandleAccessError<AccessNet>),
+    #[error(transparent)]
+    Permission(HandleAccessError<Permission>),
 }
 
 // Generically implement for all the handled access implementations rather than for the cases
@@ -171,6 +173,8 @@ pub enum AddRulesError {
     Fs(AddRuleError<AccessFs>),
     #[error(transparent)]
     Net(AddRuleError<AccessNet>),
+    #[error(transparent)]
+    Permission(AddRuleError<Permission>),
 }
 
 #[derive(Debug, Error)]
@@ -216,7 +220,8 @@ where
     T: Access,
 {
     /// The access-rights set is empty, which doesn't make sense and would be rejected by the
-    /// kernel.
+    /// kernel.  For a namespace or capability rule, this means that it neither allows nor quiets
+    /// any member.
     #[error("empty access-right")]
     Empty,
     /// The access-rights set was forged with the unsafe `BitFlags::from_bits_unchecked()` and it
@@ -338,6 +343,17 @@ fn _test_ruleset_errno(expected_errno: c_int) {
             incompatible: BitFlags::<AccessFs>::EMPTY,
         }));
     assert_eq!(*Errno::from(add_rules_other_err), libc::EINVAL);
+
+    let handle_permission_err = RulesetError::HandleAccesses(HandleAccessesError::Permission(
+        HandleAccessError::Compat(CompatError::Access(AccessError::Empty)),
+    ));
+    assert_eq!(*Errno::from(handle_permission_err), libc::EINVAL);
+
+    let add_permission_rule_err =
+        RulesetError::AddRules(AddRulesError::Permission(AddRuleError::AddRuleCall {
+            source: Error::from_raw_os_error(expected_errno),
+        }));
+    assert_eq!(*Errno::from(add_permission_rule_err), expected_errno);
 
     let restrict_self_err = RulesetError::RestrictSelf(RestrictSelfError::RestrictSelfCall {
         source: Error::from_raw_os_error(expected_errno),

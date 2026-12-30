@@ -29,8 +29,8 @@
 //!
 //! # Current limitations
 //!
-//! This crate exposes the Landlock features available as of Linux 7.3
-//! (Landlock [ABI v11](ABI::V11))
+//! This crate exposes the Landlock features available as of Linux 7.4
+//! (Landlock [ABI v12](ABI::V12))
 //! and then inherits some [kernel limitations](https://www.kernel.org/doc/html/latest/userspace-api/landlock.html#current-limitations)
 //! that will be addressed with future kernel releases
 //! (e.g., arbitrary mounts are always denied).
@@ -98,7 +98,7 @@
 #[macro_use]
 extern crate lazy_static;
 
-pub use access::{Access, HandledAccess};
+pub use access::{Access, HandledAccess, QuietAccess};
 pub use compat::{CompatLevel, Compatible, LandlockStatus, ABI};
 pub use enumflags2::{make_bitflags, BitFlags};
 pub use errata::Erratum;
@@ -110,6 +110,7 @@ pub use errors::{
 pub use flags::{RestrictSelfFlag, SyscallFlag};
 pub use fs::{path_beneath_rules, AccessFs, PathBeneath, PathFd};
 pub use net::{AccessNet, NetPort};
+pub use permission::{Capability, CapabilityRule, Namespace, NamespaceRule, Permission};
 pub use restrict_self::{RestrictSelf, RestrictSelfAttr, RestrictSelfStatus};
 pub use ruleset::{
     RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
@@ -117,7 +118,7 @@ pub use ruleset::{
 };
 pub use scope::Scope;
 
-use access::PrivateHandledAccess;
+use access::{PrivateHandledAccess, PrivateQuietAccess};
 use compat::{CompatResult, CompatState, Compatibility, TailoredCompatLevel, TryCompat};
 use ruleset::PrivateRule;
 
@@ -135,6 +136,7 @@ mod errors;
 mod flags;
 mod fs;
 mod net;
+mod permission;
 mod prctl;
 mod restrict_self;
 mod ruleset;
@@ -147,6 +149,7 @@ mod private {
 
     impl Sealed for crate::AccessFs {}
     impl Sealed for crate::AccessNet {}
+    impl Sealed for crate::Permission {}
     impl Sealed for crate::Scope {}
     impl Sealed for crate::RestrictSelfFlag {}
 }
@@ -942,5 +945,161 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[test]
+    fn abi_v12_permissions() {
+        // UDP support keeps ABI v10 and v11 partially enforced before permissions in v12.
+        check_ruleset_support(
+            ABI::V10..ABI::V12,
+            Some(ABI::V12),
+            move |ruleset: Ruleset| -> _ {
+                Ok(ruleset
+                    .handle_access(AccessNet::ConnectSendUdp)?
+                    .handle_access(Permission::from_all(ABI::V12))?
+                    .create()?
+                    .add_rule(NamespaceRule::new(Namespace::User).quiet_namespace(Namespace::Uts))?
+                    .add_rule(
+                        CapabilityRule::new(Capability::SysAdmin)
+                            .quiet_capability(Capability::Kill),
+                    )?
+                    .restrict_self()?)
+            },
+            false,
+        );
+    }
+
+    // Forks because unshare(2) requires a single-threaded process to create a user namespace,
+    // which needs no capability and gives the CAP_SYS_ADMIN that other namespaces require.
+    // As for abi_v8_all_threads(), the expected outcomes only depend on TEST_ABI.
+    #[test]
+    fn abi_v12_permission_enforcement() {
+        use crate::compat::TEST_ABI;
+
+        const USER: libc::c_int = libc::CLONE_NEWUSER;
+        const USER_UTS: libc::c_int = libc::CLONE_NEWUSER | libc::CLONE_NEWUTS;
+
+        // Exit code when setting up the sandbox failed, not used as an errno.
+        const PANICKED: libc::c_int = 255;
+
+        // Returns 0 or the unshare(2) error.
+        fn sandboxed_unshare(sandbox: fn(), flags: libc::c_int) -> libc::c_int {
+            match unsafe { libc::fork() } {
+                -1 => panic!("fork() failed: {}", std::io::Error::last_os_error()),
+                0 => {
+                    let code = std::panic::catch_unwind(|| {
+                        sandbox();
+                        match unsafe { libc::unshare(flags) } {
+                            0 => 0,
+                            _ => std::io::Error::last_os_error().raw_os_error().unwrap(),
+                        }
+                    })
+                    .unwrap_or(PANICKED);
+                    unsafe { libc::_exit(code) };
+                }
+                pid => {
+                    let mut wstatus: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid, &mut wstatus, 0) };
+                    assert_eq!(ret, pid);
+                    assert!(libc::WIFEXITED(wstatus));
+                    libc::WEXITSTATUS(wstatus)
+                }
+            }
+        }
+
+        fn handle(permission: Permission) -> RulesetCreated {
+            Ruleset::default()
+                .handle_access(permission)
+                .unwrap()
+                .create()
+                .unwrap()
+        }
+
+        fn enforce(ruleset: RulesetCreated) {
+            let status = ruleset.restrict_self().unwrap();
+            let expected = if *TEST_ABI >= ABI::V12 {
+                RulesetStatus::FullyEnforced
+            } else {
+                RulesetStatus::NotEnforced
+            };
+            assert_eq!(status.ruleset, expected);
+        }
+
+        // User namespaces may not be available, whatever Landlock does.
+        let control = sandboxed_unshare(|| {}, USER_UTS);
+        if control != 0 {
+            // A tester that sets the ABI is expected to provide what is required to test it.
+            assert!(
+                *TEST_ABI < ABI::V12 || std::env::var(crate::compat::TEST_ABI_ENV_NAME).is_err(),
+                "failed to create namespaces without sandbox: error {control}"
+            );
+            println!("Skipping: failed to create namespaces without sandbox: error {control}");
+            return;
+        }
+
+        let namespace_none: fn() = || enforce(handle(Permission::NamespaceUse));
+        let namespace_user: fn() = || {
+            enforce(
+                handle(Permission::NamespaceUse)
+                    .add_rule(NamespaceRule::new(Namespace::User))
+                    .unwrap(),
+            )
+        };
+        let namespace_user_uts: fn() = || {
+            enforce(
+                handle(Permission::NamespaceUse)
+                    .add_rule(NamespaceRule::new(Namespace::User))
+                    .unwrap()
+                    .add_rule(NamespaceRule::new(Namespace::Uts))
+                    .unwrap(),
+            )
+        };
+        let namespace_quiet: fn() = || {
+            enforce(
+                handle(Permission::NamespaceUse)
+                    .add_rule(NamespaceRule::new(BitFlags::EMPTY).quiet_namespace(Namespace::User))
+                    .unwrap(),
+            )
+        };
+        let capability_none: fn() = || enforce(handle(Permission::CapabilityUse));
+        let capability_sys_admin: fn() = || {
+            enforce(
+                handle(Permission::CapabilityUse)
+                    .add_rule(CapabilityRule::new(Capability::SysAdmin))
+                    .unwrap(),
+            )
+        };
+        let capability_quiet: fn() = || {
+            enforce(
+                handle(Permission::CapabilityUse)
+                    .add_rule(
+                        CapabilityRule::new(BitFlags::EMPTY).quiet_capability(Capability::SysAdmin),
+                    )
+                    .unwrap(),
+            )
+        };
+
+        for (name, sandbox, flags, is_allowed) in [
+            ("no namespace rule", namespace_none, USER, false),
+            ("user namespace rule", namespace_user, USER, true),
+            ("user namespace rule", namespace_user, USER_UTS, false),
+            ("user and UTS rules", namespace_user_uts, USER_UTS, true),
+            ("quiet namespace rule", namespace_quiet, USER, false),
+            ("no capability rule", capability_none, USER, true),
+            ("no capability rule", capability_none, USER_UTS, false),
+            ("capability rule", capability_sys_admin, USER_UTS, true),
+            ("quiet capability rule", capability_quiet, USER_UTS, false),
+        ] {
+            let expected = if is_allowed || *TEST_ABI < ABI::V12 {
+                0
+            } else {
+                libc::EPERM
+            };
+            assert_eq!(
+                sandboxed_unshare(sandbox, flags),
+                expected,
+                "{name}, unshare({flags:#x})"
+            );
+        }
     }
 }

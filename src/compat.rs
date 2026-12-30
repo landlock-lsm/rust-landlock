@@ -85,6 +85,9 @@ pub enum ABI {
     /// Eleventh Landlock ABI, introduced with
     /// [Linux 7.3](https://git.kernel.org/stable/c/7199989f3f3194d653b024ce8e79cea6b15e38b9).
     V11 = 11,
+    /// Twelfth Landlock ABI, introduced with
+    /// [Linux 7.4](https://git.kernel.org/stable/c/3815f7d55ae18564f4eac57557479f8b3548af95).
+    V12 = 12,
 }
 
 // ABI should not be dynamically created (in other crates) according to the running kernel
@@ -114,8 +117,9 @@ impl From<i32> for ABI {
             8 => ABI::V8,
             9 => ABI::V9,
             10 => ABI::V10,
+            11 => ABI::V11,
             // Returns the greatest known ABI.
-            _ => ABI::V11,
+            _ => ABI::V12,
         }
     }
 }
@@ -630,7 +634,7 @@ pub trait Compatible: Sized + private::OptionCompatLevelMut {
     ///         // However, this ruleset may also handle other (future) access rights
     ///         // if they are supported by the running kernel.
     ///         .set_compatibility(CompatLevel::BestEffort)
-    ///         .handle_access(AccessFs::from_all(ABI::V11))?
+    ///         .handle_access(AccessFs::from_all(ABI::V12))?
     ///         .create()?)
     /// }
     /// ```
@@ -659,7 +663,7 @@ pub trait Compatible: Sized + private::OptionCompatLevelMut {
     ///         // if they are supported by the running kernel,
     ///         // but without returning any error otherwise.
     ///         .set_compatibility(CompatLevel::BestEffort)
-    ///         .handle_access(AccessFs::from_all(ABI::V11))?
+    ///         .handle_access(AccessFs::from_all(ABI::V12))?
     ///         .create()?)
     /// }
     /// ```
