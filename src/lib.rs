@@ -29,8 +29,8 @@
 //!
 //! # Current limitations
 //!
-//! This crate exposes the Landlock features available as of Linux 7.2
-//! (Landlock [ABI v10](ABI::V10))
+//! This crate exposes the Landlock features available as of Linux 7.4
+//! (Landlock [ABI v12](ABI::V12))
 //! and then inherits some [kernel limitations](https://www.kernel.org/doc/html/latest/userspace-api/landlock.html#current-limitations)
 //! that will be addressed with future kernel releases
 //! (e.g., arbitrary mounts are always denied).
@@ -98,7 +98,7 @@
 #[macro_use]
 extern crate lazy_static;
 
-pub use access::{Access, HandledAccess};
+pub use access::{Access, HandledAccess, QuietAccess};
 pub use compat::{CompatLevel, Compatible, LandlockStatus, ABI};
 pub use enumflags2::{make_bitflags, BitFlags};
 pub use errata::Erratum;
@@ -110,6 +110,7 @@ pub use errors::{
 pub use flags::{RestrictSelfFlag, SyscallFlag};
 pub use fs::{path_beneath_rules, AccessFs, PathBeneath, PathFd};
 pub use net::{AccessNet, NetPort};
+pub use permission::{Capability, CapabilityRule, Namespace, NamespaceRule, Permission};
 pub use restrict_self::{RestrictSelf, RestrictSelfAttr, RestrictSelfStatus};
 pub use ruleset::{
     RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
@@ -117,7 +118,7 @@ pub use ruleset::{
 };
 pub use scope::Scope;
 
-use access::PrivateHandledAccess;
+use access::{PrivateHandledAccess, PrivateQuietAccess};
 use compat::{CompatResult, CompatState, Compatibility, TailoredCompatLevel, TryCompat};
 use ruleset::PrivateRule;
 
@@ -135,6 +136,7 @@ mod errors;
 mod flags;
 mod fs;
 mod net;
+mod permission;
 mod prctl;
 mod restrict_self;
 mod ruleset;
@@ -147,6 +149,7 @@ mod private {
 
     impl Sealed for crate::AccessFs {}
     impl Sealed for crate::AccessNet {}
+    impl Sealed for crate::Permission {}
     impl Sealed for crate::Scope {}
     impl Sealed for crate::RestrictSelfFlag {}
 }
@@ -220,10 +223,13 @@ mod tests {
     // mocked ABI is emulatable on the running kernel.  Within the half-open
     // range ending at plateau_end, emulation uses partial instead of full.
     // Outside that range, emulation retains the full-support boundary.
+    // implicit_since is the first ABI with a kernel feature that the builder uses without the
+    // check requesting it: mocking this ABI requires such a kernel once something is enforced.
     fn check_support<B, S, F, OkFn, ErrFn>(
         partial: ABI,
         plateau_end: Option<ABI>,
         full: Option<ABI>,
+        implicit_since: Option<ABI>,
         check: F,
         assert_ok: OkFn,
         assert_err: ErrFn,
@@ -232,7 +238,7 @@ mod tests {
         F: Fn(B) -> Result<S, TestRulesetError> + Send + Copy + 'static,
         S: std::fmt::Debug + Send + 'static,
         OkFn: Fn(ABI, Result<S, TestRulesetError>),
-        ErrFn: Fn(Result<S, TestRulesetError>),
+        ErrFn: Fn(ABI, Result<S, TestRulesetError>),
     {
         validate_partial_support(partial, plateau_end, full);
         for abi in ABI::iter() {
@@ -248,10 +254,14 @@ mod tests {
             } else {
                 full
             };
-            if can_emulate(abi, partial, emulation_full) {
+            let can_emulate_implicit = match implicit_since {
+                Some(since) => can_emulate(abi, since.max(partial), None),
+                None => true,
+            };
+            if can_emulate(abi, partial, emulation_full) && can_emulate_implicit {
                 assert_ok(abi, ret);
             } else {
-                assert_err(ret);
+                assert_err(abi, ret);
             }
         }
     }
@@ -270,6 +280,8 @@ mod tests {
             partial,
             plateau_end,
             full,
+            // RulesetCreated::restrict_self() uses LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS.
+            Some(ABI::V11),
             check,
             |abi, ret| {
                 if abi < partial && error_if_abi_lt_partial {
@@ -302,7 +314,7 @@ mod tests {
                     ))
                 }
             },
-            |ret| {
+            |abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, EINVAL (e.g. when an unknown
                 // access right is provided), or E2BIG (e.g. when there is an unknown field in a
                 // Landlock syscall attribute).
@@ -323,11 +335,18 @@ mod tests {
                     }
                     // restrict_self flags may be rejected by the kernel with EINVAL
                     // when the mock ABI is higher than the running kernel's ABI.
+                    // Kernels before ABI v11 may check no_new_privs before the flags.  A mocked
+                    // ABI v11 or later sends the flag and does not call prctl(2): EPERM for an
+                    // unprivileged caller.
                     Err(TestRulesetError::Ruleset(RulesetError::RestrictSelf(
                         RestrictSelfError::RestrictSelfCall { ref source },
-                    ))) => {
-                        assert_eq!(source.raw_os_error(), Some(libc::EINVAL));
-                    }
+                    ))) => match source.raw_os_error() {
+                        Some(libc::EINVAL) => {}
+                        Some(libc::EPERM) => {
+                            assert!(abi >= ABI::V11 && *crate::compat::TEST_ABI < ABI::V11)
+                        }
+                        e => panic!("unexpected error: {e:?}"),
+                    },
                     _ => unreachable!(),
                 }
             },
@@ -347,6 +366,7 @@ mod tests {
             partial,
             None,
             full,
+            None,
             check,
             |abi, ret| {
                 let landlock_status: LandlockStatus = abi.into();
@@ -356,7 +376,7 @@ mod tests {
                     Ok(RestrictSelfStatus { landlock, .. }) if landlock == landlock_status
                 ));
             },
-            |ret| {
+            |_abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, or EINVAL (e.g. when actual_flags
                 // carries bits unknown to the running kernel).  Unlike check_ruleset_support,
                 // landlock_restrict_self() is the first syscall here, so ENOSYS is possible when
@@ -904,5 +924,182 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[test]
+    fn abi_v11_no_new_privs() {
+        // no_new_privs is set with prctl(2) before ABI v11, and by the kernel since.
+        check_ruleset_support(
+            ABI::V1,
+            Some(ABI::V1),
+            move |ruleset: Ruleset| -> _ {
+                let status = ruleset
+                    .handle_access(AccessFs::Execute)?
+                    .create()?
+                    .restrict_self()?;
+                assert_eq!(
+                    unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) },
+                    1
+                );
+                Ok(status)
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn abi_v12_permissions() {
+        // UDP support keeps ABI v10 and v11 partially enforced before permissions in v12.
+        check_ruleset_support(
+            ABI::V10..ABI::V12,
+            Some(ABI::V12),
+            move |ruleset: Ruleset| -> _ {
+                Ok(ruleset
+                    .handle_access(AccessNet::ConnectSendUdp)?
+                    .handle_access(Permission::from_all(ABI::V12))?
+                    .create()?
+                    .add_rule(NamespaceRule::new(Namespace::User).quiet_namespace(Namespace::Uts))?
+                    .add_rule(
+                        CapabilityRule::new(Capability::SysAdmin)
+                            .quiet_capability(Capability::Kill),
+                    )?
+                    .restrict_self()?)
+            },
+            false,
+        );
+    }
+
+    // Forks because unshare(2) requires a single-threaded process to create a user namespace,
+    // which needs no capability and gives the CAP_SYS_ADMIN that other namespaces require.
+    // As for abi_v8_all_threads(), the expected outcomes only depend on TEST_ABI.
+    #[test]
+    fn abi_v12_permission_enforcement() {
+        use crate::compat::TEST_ABI;
+
+        const USER: libc::c_int = libc::CLONE_NEWUSER;
+        const USER_UTS: libc::c_int = libc::CLONE_NEWUSER | libc::CLONE_NEWUTS;
+
+        // Exit code when setting up the sandbox failed, not used as an errno.
+        const PANICKED: libc::c_int = 255;
+
+        // Returns 0 or the unshare(2) error.
+        fn sandboxed_unshare(sandbox: fn(), flags: libc::c_int) -> libc::c_int {
+            match unsafe { libc::fork() } {
+                -1 => panic!("fork() failed: {}", std::io::Error::last_os_error()),
+                0 => {
+                    let code = std::panic::catch_unwind(|| {
+                        sandbox();
+                        match unsafe { libc::unshare(flags) } {
+                            0 => 0,
+                            _ => std::io::Error::last_os_error().raw_os_error().unwrap(),
+                        }
+                    })
+                    .unwrap_or(PANICKED);
+                    unsafe { libc::_exit(code) };
+                }
+                pid => {
+                    let mut wstatus: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid, &mut wstatus, 0) };
+                    assert_eq!(ret, pid);
+                    assert!(libc::WIFEXITED(wstatus));
+                    libc::WEXITSTATUS(wstatus)
+                }
+            }
+        }
+
+        fn handle(permission: Permission) -> RulesetCreated {
+            Ruleset::default()
+                .handle_access(permission)
+                .unwrap()
+                .create()
+                .unwrap()
+        }
+
+        fn enforce(ruleset: RulesetCreated) {
+            let status = ruleset.restrict_self().unwrap();
+            let expected = if *TEST_ABI >= ABI::V12 {
+                RulesetStatus::FullyEnforced
+            } else {
+                RulesetStatus::NotEnforced
+            };
+            assert_eq!(status.ruleset, expected);
+        }
+
+        // User namespaces may not be available, whatever Landlock does.
+        let control = sandboxed_unshare(|| {}, USER_UTS);
+        if control != 0 {
+            // A tester that sets the ABI is expected to provide what is required to test it.
+            assert!(
+                *TEST_ABI < ABI::V12 || std::env::var(crate::compat::TEST_ABI_ENV_NAME).is_err(),
+                "failed to create namespaces without sandbox: error {control}"
+            );
+            println!("Skipping: failed to create namespaces without sandbox: error {control}");
+            return;
+        }
+
+        let namespace_none: fn() = || enforce(handle(Permission::NamespaceUse));
+        let namespace_user: fn() = || {
+            enforce(
+                handle(Permission::NamespaceUse)
+                    .add_rule(NamespaceRule::new(Namespace::User))
+                    .unwrap(),
+            )
+        };
+        let namespace_user_uts: fn() = || {
+            enforce(
+                handle(Permission::NamespaceUse)
+                    .add_rule(NamespaceRule::new(Namespace::User))
+                    .unwrap()
+                    .add_rule(NamespaceRule::new(Namespace::Uts))
+                    .unwrap(),
+            )
+        };
+        let namespace_quiet: fn() = || {
+            enforce(
+                handle(Permission::NamespaceUse)
+                    .add_rule(NamespaceRule::new(BitFlags::EMPTY).quiet_namespace(Namespace::User))
+                    .unwrap(),
+            )
+        };
+        let capability_none: fn() = || enforce(handle(Permission::CapabilityUse));
+        let capability_sys_admin: fn() = || {
+            enforce(
+                handle(Permission::CapabilityUse)
+                    .add_rule(CapabilityRule::new(Capability::SysAdmin))
+                    .unwrap(),
+            )
+        };
+        let capability_quiet: fn() = || {
+            enforce(
+                handle(Permission::CapabilityUse)
+                    .add_rule(
+                        CapabilityRule::new(BitFlags::EMPTY).quiet_capability(Capability::SysAdmin),
+                    )
+                    .unwrap(),
+            )
+        };
+
+        for (name, sandbox, flags, is_allowed) in [
+            ("no namespace rule", namespace_none, USER, false),
+            ("user namespace rule", namespace_user, USER, true),
+            ("user namespace rule", namespace_user, USER_UTS, false),
+            ("user and UTS rules", namespace_user_uts, USER_UTS, true),
+            ("quiet namespace rule", namespace_quiet, USER, false),
+            ("no capability rule", capability_none, USER, true),
+            ("no capability rule", capability_none, USER_UTS, false),
+            ("capability rule", capability_sys_admin, USER_UTS, true),
+            ("quiet capability rule", capability_quiet, USER_UTS, false),
+        ] {
+            let expected = if is_allowed || *TEST_ABI < ABI::V12 {
+                0
+            } else {
+                libc::EPERM
+            };
+            assert_eq!(
+                sandboxed_unshare(sandbox, flags),
+                expected,
+                "{name}, unshare({flags:#x})"
+            );
+        }
     }
 }

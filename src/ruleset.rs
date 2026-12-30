@@ -7,9 +7,9 @@ use crate::prctl::try_set_no_new_privs;
 use crate::restrict_self::private::RestrictSelfFlagsState;
 use crate::{
     uapi, AccessFs, AccessNet, AddRuleError, AddRulesError, BitFlags, CompatLevel, CompatState,
-    Compatibility, Compatible, CreateRulesetError, HandledAccess, LandlockStatus,
-    PrivateHandledAccess, RestrictSelfAttr, RestrictSelfError, RulesetError, Scope, ScopeError,
-    TryCompat,
+    Compatibility, Compatible, CreateRulesetError, HandledAccess, LandlockStatus, Permission,
+    PrivateHandledAccess, PrivateQuietAccess, QuietAccess, RestrictSelfAttr, RestrictSelfError,
+    RulesetError, Scope, ScopeError, TryCompat, ABI,
 };
 use std::io::Error;
 use std::mem::size_of_val;
@@ -31,7 +31,10 @@ where
     /// configured with [`RulesetAttr::quiet_access()`].  This is supported since Landlock ABI v10.
     /// If compatibility handling removes every quiet access in the category, quieting has no
     /// effect and a rule without allowed accesses is ignored.
-    fn quiet(mut self, quiet: bool) -> Self {
+    fn quiet(mut self, quiet: bool) -> Self
+    where
+        T: QuietAccess,
+    {
         self.set_quiet(quiet);
         self
     }
@@ -100,7 +103,8 @@ impl From<CompatState> for RulesetStatus {
 pub struct RestrictionStatus {
     /// Status of the Landlock ruleset enforcement.
     pub ruleset: RulesetStatus,
-    /// Status of `prctl(2)`'s `PR_SET_NO_NEW_PRIVS` enforcement.
+    /// `no_new_privs` was set by [`restrict_self()`](RulesetCreated::restrict_self), even if there
+    /// was no ruleset to enforce (see [`RulesetCreatedAttr::no_new_privs()`]).
     pub no_new_privs: bool,
     /// Status of Landlock for the running kernel.
     pub landlock: LandlockStatus,
@@ -201,6 +205,7 @@ pub struct Ruleset {
     pub(crate) fs: RulesetMasks<AccessFs, Requested>,
     pub(crate) net: RulesetMasks<AccessNet, Requested>,
     pub(crate) scoped: RulesetMasks<Scope, Requested>,
+    pub(crate) permissions: RulesetMasks<Permission, Requested>,
     pub(crate) compat: Compatibility,
 }
 
@@ -211,6 +216,7 @@ impl From<Compatibility> for Ruleset {
             fs: Default::default(),
             net: Default::default(),
             scoped: Default::default(),
+            permissions: Default::default(),
             compat,
         }
     }
@@ -410,6 +416,7 @@ impl Ruleset {
                         !self.fs.access.is_empty()
                             || !self.net.access.is_empty()
                             || !self.scoped.access.is_empty()
+                            || !self.permissions.access.is_empty()
                     );
 
                     // CompatState::No should be handled as CompatState::Dummy because it is not
@@ -427,12 +434,14 @@ impl Ruleset {
                     let effective_fs = self.fs.resolve(abi);
                     let effective_net = self.net.resolve(abi);
                     let effective_scoped = self.scoped.resolve(abi);
+                    let effective_permissions = self.permissions.resolve(abi);
                     // There is at least one effective handled access.
                     #[cfg(test)]
                     assert!(
                         !effective_fs.access.is_empty()
                             || !effective_net.access.is_empty()
                             || !effective_scoped.access.is_empty()
+                            || !effective_permissions.access.is_empty()
                     );
 
                     let attr = uapi::landlock_ruleset_attr {
@@ -442,6 +451,7 @@ impl Ruleset {
                         quiet_access_fs: effective_fs.quiet.bits(),
                         quiet_access_net: effective_net.quiet.bits(),
                         quiet_scoped: effective_scoped.quiet.bits(),
+                        handled_permissions: effective_permissions.access.bits(),
                     };
                     match unsafe { uapi::landlock_create_ruleset(&attr, size_of_val(&attr), 0) } {
                         fd if fd >= 0 => Ok(RulesetCreated::new(
@@ -523,7 +533,7 @@ pub trait RulesetAttr: Sized + AsMut<Ruleset> + Compatible {
     fn quiet_access<T, U>(mut self, access: T) -> Result<Self, RulesetError>
     where
         T: Into<BitFlags<U>>,
-        U: HandledAccess + PrivateHandledAccess,
+        U: QuietAccess + PrivateQuietAccess,
     {
         U::ruleset_quiet_access(self.as_mut(), access.into())?;
         Ok(self)
@@ -671,6 +681,45 @@ fn ruleset_created_handle_access_net_tcp() {
         RulesetError::HandleAccesses(HandleAccessesError::Net(HandleAccessError::Compat(
             CompatError::Access(AccessError::Incompatible { access })
         ))) if access == AccessNet::ConnectTcp
+    ));
+}
+
+#[test]
+fn ruleset_created_handle_access_permission() {
+    let access = make_bitflags!(Permission::{NamespaceUse | CapabilityUse});
+
+    // Tests Permission::ruleset_handle_access() with ABI that doesn't support permissions.
+    let ruleset = Ruleset::from(ABI::V11).handle_access(access).unwrap();
+    assert_eq!(ruleset.permissions.access, access);
+    assert_eq!(
+        ruleset.permissions.resolve(ruleset.compat.abi()).access,
+        BitFlags::<Permission>::EMPTY
+    );
+
+    // Tests composition (binary OR) of handled permissions, with ABI that supports them.
+    let ruleset = Ruleset::from(ABI::V12)
+        .handle_access(Permission::NamespaceUse)
+        .unwrap()
+        .handle_access(Permission::CapabilityUse)
+        .unwrap()
+        .handle_access(Permission::NamespaceUse)
+        .unwrap();
+    assert_eq!(ruleset.permissions.access, access);
+    assert_eq!(
+        ruleset.permissions.resolve(ruleset.compat.abi()).access,
+        access
+    );
+
+    // Tests that only the required handled permissions are reported as incompatible.
+    assert!(matches!(Ruleset::from(ABI::V11)
+        .handle_access(Permission::NamespaceUse)
+        .unwrap()
+        .set_compatibility(CompatLevel::HardRequirement)
+        .handle_access(Permission::CapabilityUse)
+        .unwrap_err(),
+        RulesetError::HandleAccesses(HandleAccessesError::Permission(HandleAccessError::Compat(
+            CompatError::Access(AccessError::Incompatible { access })
+        ))) if access == Permission::CapabilityUse
     ));
 }
 
@@ -1236,10 +1285,15 @@ pub trait RulesetCreatedAttr:
         Ok(self)
     }
 
-    /// Configures the ruleset to call `prctl(2)` with the `PR_SET_NO_NEW_PRIVS` command
-    /// in [`restrict_self()`](RulesetCreated::restrict_self).
+    /// Configures the ruleset to set the `no_new_privs` attribute of the calling thread
+    /// in [`restrict_self()`](RulesetCreated::restrict_self).  Enabled by default.
     ///
-    /// This `prctl(2)` call is never ignored, even if an error was encountered on a [`Ruleset`] or
+    /// With Landlock [ABI v11](crate::ABI::V11) or later and a ruleset to enforce, the kernel sets
+    /// `no_new_privs` as part of the enforcement (`LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS`), and
+    /// leaves it unchanged if the enforcement fails.  Otherwise, `prctl(2)` is called with the
+    /// `PR_SET_NO_NEW_PRIVS` command before the enforcement, if any.
+    ///
+    /// This request is never ignored, even if an error was encountered on a [`Ruleset`] or
     /// [`RulesetCreated`] method call while [`CompatLevel::SoftRequirement`] was set.
     fn no_new_privs(mut self, yes: bool) -> Self {
         <Self as AsMut<RulesetCreated>>::as_mut(&mut self).no_new_privs = yes;
@@ -1293,6 +1347,7 @@ pub struct RulesetCreated {
     no_new_privs: bool,
     pub(crate) fs: RulesetMasks<AccessFs, Requested>,
     pub(crate) net: RulesetMasks<AccessNet, Requested>,
+    pub(crate) permissions: RulesetMasks<Permission, Requested>,
     requested_restrict_self_flags: u32,
     actual_restrict_self_flags: u32,
     compat: Compatibility,
@@ -1313,25 +1368,42 @@ impl RulesetCreated {
             no_new_privs: true,
             fs: ruleset.fs,
             net: ruleset.net,
+            permissions: ruleset.permissions,
             requested_restrict_self_flags: 0,
             actual_restrict_self_flags: 0,
             compat: ruleset.compat,
         }
     }
 
+    /// Checks if `landlock_restrict_self()` can set `no_new_privs` by itself.
+    ///
+    /// The kernel only accepts this flag with a ruleset, so it cannot replace `prctl(2)` when
+    /// there is nothing to enforce.
+    fn use_no_new_privs_flag(&self) -> bool {
+        self.no_new_privs
+            && self.compat.abi() >= ABI::V11
+            && matches!(self.compat.state, CompatState::Full | CompatState::Partial)
+    }
+
     /// Attempts to restrict the calling thread with the ruleset
     /// according to the best-effort configuration
     /// (see [`RulesetCreated::set_compatibility()`] and [`CompatLevel::BestEffort`]).
-    /// Call `prctl(2)` with the `PR_SET_NO_NEW_PRIVS`
-    /// according to the ruleset configuration.
+    /// Also sets `no_new_privs` according to the ruleset configuration
+    /// (see [`RulesetCreatedAttr::no_new_privs()`]).
     ///
-    /// On error, returns a wrapped [`RestrictSelfError`].
+    /// On error, returns a wrapped [`RestrictSelfError`].  `no_new_privs` may then be set or not,
+    /// according to the running kernel: a caller that continues without a sandbox but still
+    /// needs this attribute must set it.
     pub fn restrict_self(mut self) -> Result<RestrictionStatus, RulesetError> {
         let mut body = || -> Result<RestrictionStatus, RestrictSelfError> {
             // Enforce no_new_privs even if something failed with SoftRequirement. The rationale is
             // that no_new_privs should not be an issue on its own if it is not explicitly
             // deactivated.
-            let enforced_nnp = if self.no_new_privs {
+            let mut flags = self.actual_restrict_self_flags;
+            let enforced_nnp = if self.use_no_new_privs_flag() {
+                flags |= uapi::LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS;
+                true
+            } else if self.no_new_privs {
                 try_set_no_new_privs(&mut self.compat)?
             } else {
                 false
@@ -1358,9 +1430,7 @@ impl RulesetCreated {
                     assert!(self.fd.is_some());
                     // Does not consume ruleset FD, which will be automatically closed after this block.
                     let fd = self.fd.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
-                    match unsafe {
-                        uapi::landlock_restrict_self(fd, self.actual_restrict_self_flags)
-                    } {
+                    match unsafe { uapi::landlock_restrict_self(fd, flags) } {
                         0 => {
                             self.compat.update(CompatState::Full);
                             Ok(RestrictionStatus {
@@ -1394,6 +1464,7 @@ impl RulesetCreated {
             no_new_privs: self.no_new_privs,
             fs: self.fs,
             net: self.net,
+            permissions: self.permissions,
             requested_restrict_self_flags: self.requested_restrict_self_flags,
             actual_restrict_self_flags: self.actual_restrict_self_flags,
             compat: self.compat,
@@ -1404,6 +1475,135 @@ impl RulesetCreated {
 impl From<RulesetCreated> for Option<OwnedFd> {
     fn from(ruleset: RulesetCreated) -> Self {
         ruleset.fd
+    }
+}
+
+#[test]
+fn ruleset_created_no_new_privs_flag() {
+    fn use_flag(abi: ABI, state: CompatState, no_new_privs: bool) -> bool {
+        let ruleset = Ruleset::from(abi).handle_access(AccessFs::Execute).unwrap();
+        let mut ruleset_created = RulesetCreated::new(ruleset, None).no_new_privs(no_new_privs);
+        ruleset_created.compat.state = state;
+        ruleset_created.use_no_new_privs_flag()
+    }
+
+    // Only since ABI v11, with a ruleset to enforce, and if no_new_privs is requested.
+    assert!(!use_flag(ABI::V10, CompatState::Full, true));
+    assert!(use_flag(ABI::V11, CompatState::Full, true));
+    assert!(use_flag(ABI::V11, CompatState::Partial, true));
+    assert!(!use_flag(ABI::V11, CompatState::No, true));
+    assert!(!use_flag(ABI::V11, CompatState::Dummy, true));
+    assert!(!use_flag(ABI::V11, CompatState::Full, false));
+}
+
+#[test]
+fn ruleset_created_no_new_privs() {
+    use crate::compat::TEST_ABI;
+
+    fn get_no_new_privs() -> bool {
+        match unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) } {
+            0 => false,
+            1 => true,
+            _ => panic!("{}", Error::last_os_error()),
+        }
+    }
+
+    // no_new_privs is a thread attribute that cannot be unset, hence the dedicated threads.
+    fn on_new_thread<F>(check: F)
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        std::thread::spawn(check).join().unwrap();
+    }
+
+    // Fails to enforce a file descriptor that is not a ruleset.
+    fn enforce_not_a_ruleset(ruleset: Ruleset, state: CompatState) {
+        let ruleset = ruleset.handle_access(AccessFs::Execute).unwrap();
+        let not_a_ruleset = std::fs::File::open("/dev/null").unwrap().into();
+        let mut ruleset_created = RulesetCreated::new(ruleset, Some(not_a_ruleset));
+        ruleset_created.compat.state = state;
+        assert!(matches!(
+            ruleset_created.restrict_self().unwrap_err(),
+            RulesetError::RestrictSelf(RestrictSelfError::RestrictSelfCall { source })
+                if source.raw_os_error() == Some(libc::EBADFD)
+        ));
+    }
+
+    // A new thread inherits no_new_privs.  If the test runner already has it (e.g. in a
+    // container), only the returned statuses and errors tell what restrict_self() did.
+    let inherited = get_no_new_privs();
+    if inherited {
+        eprintln!(
+            "ruleset_created_no_new_privs: no_new_privs already set, only checking returned values"
+        );
+    }
+
+    // Successful enforcement, or nothing to enforce if Landlock is not supported.
+    on_new_thread(|| {
+        let status = Ruleset::default()
+            .handle_access(AccessFs::Execute)
+            .unwrap()
+            .create()
+            .unwrap()
+            .restrict_self()
+            .unwrap();
+        assert!(status.no_new_privs);
+        assert!(get_no_new_privs());
+    });
+
+    // Nothing to enforce, whatever the running kernel supports.
+    on_new_thread(|| {
+        let status = Ruleset::default()
+            .handle_access(AccessFs::Execute)
+            .unwrap()
+            .set_compatibility(CompatLevel::SoftRequirement)
+            .create()
+            .map(|mut ruleset| {
+                ruleset.compat.update(CompatState::Dummy);
+                ruleset
+            })
+            .unwrap()
+            .restrict_self()
+            .unwrap();
+        assert_eq!(status.ruleset, RulesetStatus::NotEnforced);
+        assert!(status.no_new_privs);
+        assert!(get_no_new_privs());
+    });
+
+    // Opt-out: the enforcement then depends on CAP_SYS_ADMIN, or on an inherited no_new_privs.
+    on_new_thread(move || {
+        let ret = Ruleset::default()
+            .handle_access(AccessFs::Execute)
+            .unwrap()
+            .create()
+            .unwrap()
+            .no_new_privs(false)
+            .restrict_self();
+        match ret {
+            Ok(status) => assert!(!status.no_new_privs),
+            Err(error) => {
+                assert!(!inherited);
+                assert_eq!(*Errno::from(error), libc::EPERM);
+            }
+        }
+        assert_eq!(get_no_new_privs(), inherited);
+    });
+
+    // Failed enforcement: no_new_privs is only left unset if the kernel handles it.
+    if *TEST_ABI != ABI::Unsupported {
+        for state in [CompatState::Full, CompatState::Partial] {
+            on_new_thread(move || {
+                enforce_not_a_ruleset(Ruleset::default(), state);
+                assert_eq!(get_no_new_privs(), inherited || *TEST_ABI < ABI::V11);
+            });
+
+            // The kernel cannot handle it for an ABI without LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS,
+            // whatever the running kernel supports.
+            on_new_thread(move || {
+                enforce_not_a_ruleset(Ruleset::from(ABI::V10), state);
+                assert!(get_no_new_privs());
+            });
+        }
     }
 }
 

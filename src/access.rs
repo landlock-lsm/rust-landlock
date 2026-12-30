@@ -19,6 +19,27 @@ pub trait Access: BitFlag + private::Sealed {
 // This HandledAccess trait is useful to document the API.
 pub trait HandledAccess: Access {}
 
+/// Access rights that apply to objects, whose denials can be omitted from audit logs with
+/// [`RulesetAttr::quiet_access()`](crate::RulesetAttr::quiet_access) and
+/// [`Rule::quiet()`](crate::Rule::quiet).
+///
+/// [`Permission`](crate::Permission) is not one of them.  Use
+/// [`NamespaceRule::quiet_namespace()`](crate::NamespaceRule::quiet_namespace) and
+/// [`CapabilityRule::quiet_capability()`](crate::CapabilityRule::quiet_capability) instead:
+///
+/// ```compile_fail,E0277
+/// use landlock::{Namespace, NamespaceRule, Rule};
+///
+/// NamespaceRule::new(Namespace::User).quiet(true);
+/// ```
+///
+/// ```compile_fail,E0277
+/// use landlock::{Permission, Ruleset, RulesetAttr};
+///
+/// Ruleset::default().quiet_access(Permission::NamespaceUse);
+/// ```
+pub trait QuietAccess: HandledAccess {}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Requested {}
 
@@ -148,15 +169,17 @@ fn ruleset_masks_resolve() {
     }
 }
 
-pub trait PrivateHandledAccess: HandledAccess {
-    fn ruleset_handle_access(
+pub trait PrivateQuietAccess: QuietAccess {
+    fn ruleset_quiet_access(
         ruleset: &mut Ruleset,
         access: BitFlags<Self>,
     ) -> Result<(), HandleAccessesError>
     where
         Self: Access;
+}
 
-    fn ruleset_quiet_access(
+pub trait PrivateHandledAccess: HandledAccess {
+    fn ruleset_handle_access(
         ruleset: &mut Ruleset,
         access: BitFlags<Self>,
     ) -> Result<(), HandleAccessesError>
