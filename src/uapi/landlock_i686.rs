@@ -7,6 +7,7 @@ pub const LANDLOCK_RESTRICT_SELF_LOG_SAME_EXEC_OFF: u32 = 1;
 pub const LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON: u32 = 2;
 pub const LANDLOCK_RESTRICT_SELF_LOG_SUBDOMAINS_OFF: u32 = 4;
 pub const LANDLOCK_RESTRICT_SELF_TSYNC: u32 = 8;
+pub const LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS: u32 = 16;
 pub const LANDLOCK_ACCESS_FS_EXECUTE: u32 = 1;
 pub const LANDLOCK_ACCESS_FS_WRITE_FILE: u32 = 2;
 pub const LANDLOCK_ACCESS_FS_READ_FILE: u32 = 4;
@@ -30,6 +31,8 @@ pub const LANDLOCK_ACCESS_NET_BIND_UDP: u32 = 4;
 pub const LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP: u32 = 8;
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u32 = 1;
 pub const LANDLOCK_SCOPE_SIGNAL: u32 = 2;
+pub const LANDLOCK_PERMISSION_NAMESPACE_USE: u32 = 1;
+pub const LANDLOCK_PERMISSION_CAPABILITY_USE: u32 = 2;
 pub type __s32 = ::std::os::raw::c_int;
 pub type __u64 = ::std::os::raw::c_ulonglong;
 #[repr(C)]
@@ -41,55 +44,32 @@ pub struct landlock_ruleset_attr {
     pub quiet_access_fs: __u64,
     pub quiet_access_net: __u64,
     pub quiet_scoped: __u64,
+    pub handled_permissions: __u64,
 }
-#[test]
-fn bindgen_test_layout_landlock_ruleset_attr() {
-    const UNINIT: ::std::mem::MaybeUninit<landlock_ruleset_attr> =
-        ::std::mem::MaybeUninit::uninit();
-    let ptr = UNINIT.as_ptr();
-    assert_eq!(
-        ::std::mem::size_of::<landlock_ruleset_attr>(),
-        48usize,
-        "Size of landlock_ruleset_attr"
-    );
-    assert_eq!(
-        ::std::mem::align_of::<landlock_ruleset_attr>(),
-        4usize,
-        "Alignment of landlock_ruleset_attr"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).handled_access_fs) as usize - ptr as usize },
-        0usize,
-        "Offset of field: landlock_ruleset_attr::handled_access_fs"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).handled_access_net) as usize - ptr as usize },
-        8usize,
-        "Offset of field: landlock_ruleset_attr::handled_access_net"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).scoped) as usize - ptr as usize },
-        16usize,
-        "Offset of field: landlock_ruleset_attr::scoped"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).quiet_access_fs) as usize - ptr as usize },
-        24usize,
-        "Offset of field: landlock_ruleset_attr::quiet_access_fs"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).quiet_access_net) as usize - ptr as usize },
-        32usize,
-        "Offset of field: landlock_ruleset_attr::quiet_access_net"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).quiet_scoped) as usize - ptr as usize },
-        40usize,
-        "Offset of field: landlock_ruleset_attr::quiet_scoped"
-    );
-}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_ruleset_attr"][::std::mem::size_of::<landlock_ruleset_attr>() - 56usize];
+    ["Alignment of landlock_ruleset_attr"]
+        [::std::mem::align_of::<landlock_ruleset_attr>() - 4usize];
+    ["Offset of field: landlock_ruleset_attr::handled_access_fs"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, handled_access_fs) - 0usize];
+    ["Offset of field: landlock_ruleset_attr::handled_access_net"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, handled_access_net) - 8usize];
+    ["Offset of field: landlock_ruleset_attr::scoped"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, scoped) - 16usize];
+    ["Offset of field: landlock_ruleset_attr::quiet_access_fs"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, quiet_access_fs) - 24usize];
+    ["Offset of field: landlock_ruleset_attr::quiet_access_net"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, quiet_access_net) - 32usize];
+    ["Offset of field: landlock_ruleset_attr::quiet_scoped"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, quiet_scoped) - 40usize];
+    ["Offset of field: landlock_ruleset_attr::handled_permissions"]
+        [::std::mem::offset_of!(landlock_ruleset_attr, handled_permissions) - 48usize];
+};
 pub const landlock_rule_type_LANDLOCK_RULE_PATH_BENEATH: landlock_rule_type = 1;
 pub const landlock_rule_type_LANDLOCK_RULE_NET_PORT: landlock_rule_type = 2;
+pub const landlock_rule_type_LANDLOCK_RULE_NAMESPACE: landlock_rule_type = 3;
+pub const landlock_rule_type_LANDLOCK_RULE_CAPABILITY: landlock_rule_type = 4;
 pub type landlock_rule_type = ::std::os::raw::c_uint;
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
@@ -97,61 +77,69 @@ pub struct landlock_path_beneath_attr {
     pub allowed_access: __u64,
     pub parent_fd: __s32,
 }
-#[test]
-fn bindgen_test_layout_landlock_path_beneath_attr() {
-    const UNINIT: ::std::mem::MaybeUninit<landlock_path_beneath_attr> =
-        ::std::mem::MaybeUninit::uninit();
-    let ptr = UNINIT.as_ptr();
-    assert_eq!(
-        ::std::mem::size_of::<landlock_path_beneath_attr>(),
-        12usize,
-        "Size of landlock_path_beneath_attr"
-    );
-    assert_eq!(
-        ::std::mem::align_of::<landlock_path_beneath_attr>(),
-        1usize,
-        "Alignment of landlock_path_beneath_attr"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).allowed_access) as usize - ptr as usize },
-        0usize,
-        "Offset of field: landlock_path_beneath_attr::allowed_access"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).parent_fd) as usize - ptr as usize },
-        8usize,
-        "Offset of field: landlock_path_beneath_attr::parent_fd"
-    );
-}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_path_beneath_attr"]
+        [::std::mem::size_of::<landlock_path_beneath_attr>() - 12usize];
+    ["Alignment of landlock_path_beneath_attr"]
+        [::std::mem::align_of::<landlock_path_beneath_attr>() - 1usize];
+    ["Offset of field: landlock_path_beneath_attr::allowed_access"]
+        [::std::mem::offset_of!(landlock_path_beneath_attr, allowed_access) - 0usize];
+    ["Offset of field: landlock_path_beneath_attr::parent_fd"]
+        [::std::mem::offset_of!(landlock_path_beneath_attr, parent_fd) - 8usize];
+};
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct landlock_net_port_attr {
     pub allowed_access: __u64,
     pub port: __u64,
 }
-#[test]
-fn bindgen_test_layout_landlock_net_port_attr() {
-    const UNINIT: ::std::mem::MaybeUninit<landlock_net_port_attr> =
-        ::std::mem::MaybeUninit::uninit();
-    let ptr = UNINIT.as_ptr();
-    assert_eq!(
-        ::std::mem::size_of::<landlock_net_port_attr>(),
-        16usize,
-        "Size of landlock_net_port_attr"
-    );
-    assert_eq!(
-        ::std::mem::align_of::<landlock_net_port_attr>(),
-        4usize,
-        "Alignment of landlock_net_port_attr"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).allowed_access) as usize - ptr as usize },
-        0usize,
-        "Offset of field: landlock_net_port_attr::allowed_access"
-    );
-    assert_eq!(
-        unsafe { ::std::ptr::addr_of!((*ptr).port) as usize - ptr as usize },
-        8usize,
-        "Offset of field: landlock_net_port_attr::port"
-    );
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_net_port_attr"][::std::mem::size_of::<landlock_net_port_attr>() - 16usize];
+    ["Alignment of landlock_net_port_attr"]
+        [::std::mem::align_of::<landlock_net_port_attr>() - 4usize];
+    ["Offset of field: landlock_net_port_attr::allowed_access"]
+        [::std::mem::offset_of!(landlock_net_port_attr, allowed_access) - 0usize];
+    ["Offset of field: landlock_net_port_attr::port"]
+        [::std::mem::offset_of!(landlock_net_port_attr, port) - 8usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_namespace_attr {
+    pub permissions: __u64,
+    pub allowed_namespace_types: __u64,
+    pub quiet_namespace_types: __u64,
 }
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_namespace_attr"][::std::mem::size_of::<landlock_namespace_attr>() - 24usize];
+    ["Alignment of landlock_namespace_attr"]
+        [::std::mem::align_of::<landlock_namespace_attr>() - 4usize];
+    ["Offset of field: landlock_namespace_attr::permissions"]
+        [::std::mem::offset_of!(landlock_namespace_attr, permissions) - 0usize];
+    ["Offset of field: landlock_namespace_attr::allowed_namespace_types"]
+        [::std::mem::offset_of!(landlock_namespace_attr, allowed_namespace_types) - 8usize];
+    ["Offset of field: landlock_namespace_attr::quiet_namespace_types"]
+        [::std::mem::offset_of!(landlock_namespace_attr, quiet_namespace_types) - 16usize];
+};
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_capability_attr {
+    pub permissions: __u64,
+    pub allowed_capabilities: __u64,
+    pub quiet_capabilities: __u64,
+}
+#[allow(clippy::unnecessary_operation, clippy::identity_op)]
+const _: () = {
+    ["Size of landlock_capability_attr"]
+        [::std::mem::size_of::<landlock_capability_attr>() - 24usize];
+    ["Alignment of landlock_capability_attr"]
+        [::std::mem::align_of::<landlock_capability_attr>() - 4usize];
+    ["Offset of field: landlock_capability_attr::permissions"]
+        [::std::mem::offset_of!(landlock_capability_attr, permissions) - 0usize];
+    ["Offset of field: landlock_capability_attr::allowed_capabilities"]
+        [::std::mem::offset_of!(landlock_capability_attr, allowed_capabilities) - 8usize];
+    ["Offset of field: landlock_capability_attr::quiet_capabilities"]
+        [::std::mem::offset_of!(landlock_capability_attr, quiet_capabilities) - 16usize];
+};

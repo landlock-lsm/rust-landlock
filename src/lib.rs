@@ -29,8 +29,8 @@
 //!
 //! # Current limitations
 //!
-//! This crate exposes the Landlock features available as of Linux 7.2
-//! (Landlock [ABI v10](ABI::V10))
+//! This crate exposes the Landlock features available as of Linux 7.3
+//! (Landlock [ABI v11](ABI::V11))
 //! and then inherits some [kernel limitations](https://www.kernel.org/doc/html/latest/userspace-api/landlock.html#current-limitations)
 //! that will be addressed with future kernel releases
 //! (e.g., arbitrary mounts are always denied).
@@ -220,10 +220,13 @@ mod tests {
     // mocked ABI is emulatable on the running kernel.  Within the half-open
     // range ending at plateau_end, emulation uses partial instead of full.
     // Outside that range, emulation retains the full-support boundary.
+    // implicit_since is the first ABI with a kernel feature that the builder uses without the
+    // check requesting it: mocking this ABI requires such a kernel once something is enforced.
     fn check_support<B, S, F, OkFn, ErrFn>(
         partial: ABI,
         plateau_end: Option<ABI>,
         full: Option<ABI>,
+        implicit_since: Option<ABI>,
         check: F,
         assert_ok: OkFn,
         assert_err: ErrFn,
@@ -232,7 +235,7 @@ mod tests {
         F: Fn(B) -> Result<S, TestRulesetError> + Send + Copy + 'static,
         S: std::fmt::Debug + Send + 'static,
         OkFn: Fn(ABI, Result<S, TestRulesetError>),
-        ErrFn: Fn(Result<S, TestRulesetError>),
+        ErrFn: Fn(ABI, Result<S, TestRulesetError>),
     {
         validate_partial_support(partial, plateau_end, full);
         for abi in ABI::iter() {
@@ -248,10 +251,14 @@ mod tests {
             } else {
                 full
             };
-            if can_emulate(abi, partial, emulation_full) {
+            let can_emulate_implicit = match implicit_since {
+                Some(since) => can_emulate(abi, since.max(partial), None),
+                None => true,
+            };
+            if can_emulate(abi, partial, emulation_full) && can_emulate_implicit {
                 assert_ok(abi, ret);
             } else {
-                assert_err(ret);
+                assert_err(abi, ret);
             }
         }
     }
@@ -270,6 +277,8 @@ mod tests {
             partial,
             plateau_end,
             full,
+            // RulesetCreated::restrict_self() uses LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS.
+            Some(ABI::V11),
             check,
             |abi, ret| {
                 if abi < partial && error_if_abi_lt_partial {
@@ -302,7 +311,7 @@ mod tests {
                     ))
                 }
             },
-            |ret| {
+            |abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, EINVAL (e.g. when an unknown
                 // access right is provided), or E2BIG (e.g. when there is an unknown field in a
                 // Landlock syscall attribute).
@@ -323,11 +332,18 @@ mod tests {
                     }
                     // restrict_self flags may be rejected by the kernel with EINVAL
                     // when the mock ABI is higher than the running kernel's ABI.
+                    // Kernels before ABI v11 may check no_new_privs before the flags.  A mocked
+                    // ABI v11 or later sends the flag and does not call prctl(2): EPERM for an
+                    // unprivileged caller.
                     Err(TestRulesetError::Ruleset(RulesetError::RestrictSelf(
                         RestrictSelfError::RestrictSelfCall { ref source },
-                    ))) => {
-                        assert_eq!(source.raw_os_error(), Some(libc::EINVAL));
-                    }
+                    ))) => match source.raw_os_error() {
+                        Some(libc::EINVAL) => {}
+                        Some(libc::EPERM) => {
+                            assert!(abi >= ABI::V11 && *crate::compat::TEST_ABI < ABI::V11)
+                        }
+                        e => panic!("unexpected error: {e:?}"),
+                    },
                     _ => unreachable!(),
                 }
             },
@@ -347,6 +363,7 @@ mod tests {
             partial,
             None,
             full,
+            None,
             check,
             |abi, ret| {
                 let landlock_status: LandlockStatus = abi.into();
@@ -356,7 +373,7 @@ mod tests {
                     Ok(RestrictSelfStatus { landlock, .. }) if landlock == landlock_status
                 ));
             },
-            |ret| {
+            |_abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, or EINVAL (e.g. when actual_flags
                 // carries bits unknown to the running kernel).  Unlike check_ruleset_support,
                 // landlock_restrict_self() is the first syscall here, so ENOSYS is possible when
@@ -901,6 +918,27 @@ mod tests {
                     )?
                     .add_rule(NetPort::new(1, BitFlags::<AccessNet>::EMPTY).quiet(true))?
                     .restrict_self()?)
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn abi_v11_no_new_privs() {
+        // no_new_privs is set with prctl(2) before ABI v11, and by the kernel since.
+        check_ruleset_support(
+            ABI::V1,
+            Some(ABI::V1),
+            move |ruleset: Ruleset| -> _ {
+                let status = ruleset
+                    .handle_access(AccessFs::Execute)?
+                    .create()?
+                    .restrict_self()?;
+                assert_eq!(
+                    unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) },
+                    1
+                );
+                Ok(status)
             },
             false,
         );

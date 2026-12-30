@@ -198,7 +198,7 @@ fn main() -> anyhow::Result<()> {
         anyhow!("Missing command")
     })?;
 
-    let abi = ABI::V10;
+    let abi = ABI::V11;
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(abi))?;
     let ruleset_ref = &mut ruleset;
     let mut handled_net = BitFlags::<AccessNet>::EMPTY;
