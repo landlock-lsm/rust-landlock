@@ -5,9 +5,9 @@
 
 use anyhow::{anyhow, bail, Context};
 use landlock::{
-    path_beneath_rules, Access, AccessFs, AccessNet, BitFlags, CompatLevel, Compatible,
-    LandlockStatus, NetPort, PathBeneath, PathFd, Rule, Ruleset, RulesetAttr, RulesetCreatedAttr,
-    RulesetStatus, Scope, ABI,
+    path_beneath_rules, Access, AccessFs, AccessNet, BitFlags, Capability, CapabilityRule,
+    CompatLevel, Compatible, LandlockStatus, Namespace, NamespaceRule, NetPort, PathBeneath,
+    PathFd, Permission, Rule, Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope, ABI,
 };
 use std::env;
 use std::ffi::OsStr;
@@ -23,6 +23,10 @@ const ENV_TCP_CONNECT_NAME: &str = "LL_TCP_CONNECT";
 const ENV_UDP_BIND_NAME: &str = "LL_UDP_BIND";
 const ENV_UDP_CONNECT_SEND_NAME: &str = "LL_UDP_CONNECT_SEND";
 const ENV_NET_QUIET_NAME: &str = "LL_NET_QUIET";
+const ENV_NS_NAME: &str = "LL_NS";
+const ENV_NS_QUIET_NAME: &str = "LL_NS_QUIET";
+const ENV_CAP_NAME: &str = "LL_CAP";
+const ENV_CAP_QUIET_NAME: &str = "LL_CAP_QUIET";
 const ENV_SCOPED_NAME: &str = "LL_SCOPED";
 const ENV_QUIET_ACCESS_NAME: &str = "LL_QUIET_ACCESS";
 const ENV_FORCE_LOG_NAME: &str = "LL_FORCE_LOG";
@@ -98,6 +102,42 @@ impl PortEnv {
     }
 }
 
+/// Parses the namespace types listed in an environment variable, if any.
+fn namespaces_from_env(name: &str) -> anyhow::Result<BitFlags<Namespace>> {
+    let mut namespaces = BitFlags::EMPTY;
+    let value = env::var_os(name).unwrap_or_default();
+    for namespace in value.to_string_lossy().split(':').filter(|v| !v.is_empty()) {
+        namespaces |= match namespace {
+            "cgroup" => Namespace::Cgroup,
+            "ipc" => Namespace::Ipc,
+            "mnt" => Namespace::Mount,
+            "net" => Namespace::Net,
+            "pid" => Namespace::Pid,
+            "time" => Namespace::Time,
+            "user" => Namespace::User,
+            "uts" => Namespace::Uts,
+            _ => bail!("Unknown namespace type \"{namespace}\""),
+        };
+    }
+    Ok(namespaces)
+}
+
+/// Parses the capability numbers listed in an environment variable, if any.
+fn capabilities_from_env(name: &str) -> anyhow::Result<BitFlags<Capability>> {
+    let mut capabilities = BitFlags::EMPTY;
+    let value = env::var_os(name).unwrap_or_default();
+    for capability in value.to_string_lossy().split(':').filter(|v| !v.is_empty()) {
+        let number = capability
+            .parse::<u32>()
+            .with_context(|| format!("Failed to parse capability \"{capability}\""))?;
+        capabilities |= 1u64
+            .checked_shl(number)
+            .and_then(|mask| BitFlags::<Capability>::from_bits(mask).ok())
+            .with_context(|| format!("Unknown capability \"{capability}\""))?;
+    }
+    Ok(capabilities)
+}
+
 #[derive(Default)]
 struct QuietAccess {
     fs: BitFlags<AccessFs>,
@@ -166,6 +206,14 @@ fn main() -> anyhow::Result<()> {
         eprintln!("  (0 = any ephemeral port)");
         eprintln!("* {ENV_UDP_CONNECT_SEND_NAME}: remote UDP ports allowed to connect or send to (client: use as destination port / server: receive only from it)");
         eprintln!("  (if {ENV_UDP_BIND_NAME} is set, it must grant a local source port)");
+        eprintln!("* {ENV_NS_NAME}: namespace types allowed to use");
+        eprintln!("  (cgroup, ipc, mnt, net, pid, time, user, uts)");
+        eprintln!("* {ENV_NS_QUIET_NAME}: namespace types whose denial should not be audit logged");
+        eprintln!("  (same value format as {ENV_NS_NAME}; quieting an allowed member is inert, as an allowed member is never denied; setting it alone still restricts namespace use, denying every type)");
+        eprintln!("* {ENV_CAP_NAME}: capabilities allowed to use, as numbers");
+        eprintln!("  (e.g. 10, 18, 21)");
+        eprintln!("* {ENV_CAP_QUIET_NAME}: capabilities whose denial should not be audit logged");
+        eprintln!("  (same value format as {ENV_CAP_NAME}; quieting an allowed member is inert, as an allowed member is never denied; setting it alone still restricts capability use, denying every capability)");
         eprintln!("* {ENV_SCOPED_NAME}: actions denied on the outside of the Landlock domain:");
         eprintln!("  - \"a\" to restrict opening abstract unix sockets");
         eprintln!("  - \"s\" to restrict sending signals");
@@ -192,13 +240,15 @@ fn main() -> anyhow::Result<()> {
                 {ENV_TCP_CONNECT_NAME}=\"80:443\" \
                 {ENV_UDP_BIND_NAME}=\"0\" \
                 {ENV_UDP_CONNECT_SEND_NAME}=\"53\" \
+                {ENV_NS_NAME}=\"user:uts:net\" \
+                {ENV_CAP_NAME}=\"21\" \
                 {ENV_SCOPED_NAME}=\"a:s\" \
                 {program_name} bash -i\n"
         );
         anyhow!("Missing command")
     })?;
 
-    let abi = ABI::V11;
+    let abi = ABI::V12;
     let mut ruleset = Ruleset::default().handle_access(AccessFs::from_all(abi))?;
     let ruleset_ref = &mut ruleset;
     let mut handled_net = BitFlags::<AccessNet>::EMPTY;
@@ -218,6 +268,13 @@ fn main() -> anyhow::Result<()> {
     if env::var_os(ENV_UDP_CONNECT_SEND_NAME).is_some() {
         handled_net |= AccessNet::ConnectSendUdp;
         ruleset_ref.handle_access(AccessNet::ConnectSendUdp)?;
+    }
+
+    if env::var_os(ENV_NS_NAME).is_some() || env::var_os(ENV_NS_QUIET_NAME).is_some() {
+        ruleset_ref.handle_access(Permission::NamespaceUse)?;
+    }
+    if env::var_os(ENV_CAP_NAME).is_some() || env::var_os(ENV_CAP_QUIET_NAME).is_some() {
+        ruleset_ref.handle_access(Permission::CapabilityUse)?;
     }
 
     let mut scoped_access = BitFlags::<Scope>::EMPTY;
@@ -312,6 +369,19 @@ fn main() -> anyhow::Result<()> {
                 .map(|rule| rule.map(|rule| rule.quiet(true))),
         )?;
 
+    let allowed_ns = namespaces_from_env(ENV_NS_NAME)?;
+    let quiet_ns = namespaces_from_env(ENV_NS_QUIET_NAME)?;
+    if !(allowed_ns | quiet_ns).is_empty() {
+        ruleset_created =
+            ruleset_created.add_rule(NamespaceRule::new(allowed_ns).quiet_namespace(quiet_ns))?;
+    }
+    let allowed_cap = capabilities_from_env(ENV_CAP_NAME)?;
+    let quiet_cap = capabilities_from_env(ENV_CAP_QUIET_NAME)?;
+    if !(allowed_cap | quiet_cap).is_empty() {
+        ruleset_created = ruleset_created
+            .add_rule(CapabilityRule::new(allowed_cap).quiet_capability(quiet_cap))?;
+    }
+
     let status = ruleset_created
         .set_compatibility(CompatLevel::HardRequirement)
         .log_new_exec(force_log)?
@@ -382,6 +452,10 @@ fn main() -> anyhow::Result<()> {
         .env_remove(ENV_UDP_BIND_NAME)
         .env_remove(ENV_UDP_CONNECT_SEND_NAME)
         .env_remove(ENV_NET_QUIET_NAME)
+        .env_remove(ENV_NS_NAME)
+        .env_remove(ENV_NS_QUIET_NAME)
+        .env_remove(ENV_CAP_NAME)
+        .env_remove(ENV_CAP_QUIET_NAME)
         .env_remove(ENV_SCOPED_NAME)
         .env_remove(ENV_QUIET_ACCESS_NAME)
         .env_remove(ENV_FORCE_LOG_NAME)
