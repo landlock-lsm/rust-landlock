@@ -36,6 +36,7 @@ fn support_no_new_privs() -> bool {
 /// `no_new_privs` (or Landlock itself) but the call still failed.
 pub(crate) fn try_set_no_new_privs(compat: &mut Compatibility) -> Result<bool, RestrictSelfError> {
     if let Err(e) = prctl_set_no_new_privs() {
+        let prev_state = compat.state;
         match compat.level.into() {
             CompatLevel::BestEffort => {}
             CompatLevel::SoftRequirement => {
@@ -48,7 +49,7 @@ pub(crate) fn try_set_no_new_privs(compat: &mut Compatibility) -> Result<bool, R
         // To get a consistent behavior, calls this prctl whether or not
         // Landlock is supported by the running kernel.
         let support_nnp = support_no_new_privs();
-        match compat.state {
+        match prev_state {
             // It should not be an error for kernel (older than 3.5) not supporting
             // no_new_privs.
             CompatState::Init | CompatState::No | CompatState::Dummy => {
