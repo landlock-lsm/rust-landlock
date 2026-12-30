@@ -58,6 +58,15 @@ pub enum Erratum {
     ///
     /// See [erratum 4](https://docs.kernel.org/userspace-api/landlock.html#erratum-4-creation-of-whiteout-objects).
     WhiteoutCreation = 1 << 3,
+    /// Erratum 5 (ABI 4): a domain combining a layer that handles filesystem
+    /// access rights with a layer that handles none (e.g., only network access
+    /// rights) denied every rename or link across directories, even when the
+    /// filesystem layer allowed it.
+    ///
+    /// Affects [`crate::AccessFs::Refer`].
+    ///
+    /// See [erratum 5](https://docs.kernel.org/userspace-api/landlock.html#erratum-5-denial-of-landlock-access-fs-refer-in-layered-domains).
+    LayeredRefer = 1 << 4,
 }
 
 impl Erratum {
@@ -120,7 +129,10 @@ impl From<ABI> for BitFlags<Erratum> {
                 Erratum::DisconnectedDirectoryHandling | Erratum::WhiteoutCreation
             }
             // Erratum 1: TCP socket identification (net, ABI 4+).
-            ABI::V4 | ABI::V5 => Self::from(ABI::V3) | Erratum::TcpSocketIdentification,
+            // Erratum 5: refer in layered domains (FS, ABI 4+ because of non-FS layers).
+            ABI::V4 | ABI::V5 => {
+                Self::from(ABI::V3) | Erratum::TcpSocketIdentification | Erratum::LayeredRefer
+            }
             // Erratum 2: scoped signal handling (scopes, ABI 6+).
             // When adding a new ABI version without new errata, append it here.
             ABI::V6 | ABI::V7 | ABI::V8 | ABI::V9 | ABI::V10 => {
@@ -220,15 +232,21 @@ fn not_backported_yet(version: (u32, u32, u32, &str)) -> BitFlags<Erratum> {
         (5, 15, _, _) | (6, 1, 188, _) => Erratum::DisconnectedDirectoryHandling.into(),
 
         // 6.15: EOL, errata 1 and 2 backported.
-        (6, 15, _, _) => Erratum::DisconnectedDirectoryHandling | Erratum::WhiteoutCreation,
+        (6, 15, _, _) => {
+            Erratum::DisconnectedDirectoryHandling
+                | Erratum::WhiteoutCreation
+                | Erratum::LayeredRefer
+        }
 
         // 6.12: errata 1 and 2 since 6.12.24, erratum 3 since 6.12.80, erratum 4 since 6.12.110.
         // Releases before 6.12.80 are not tracked.
-        // 7.2: errata 1, 2 and 3 fixed, erratum 4 since 7.2.4.
-        (6, 12, 0..=109, _) | (7, 2, 0..=3, _) => Erratum::WhiteoutCreation.into(),
+        // 7.2: EOL, errata 1, 2 and 3 fixed, erratum 4 since 7.2.4.
+        (6, 12, 0..=109, _) | (7, 2, 0..=3, _) => Erratum::WhiteoutCreation | Erratum::LayeredRefer,
+        // Erratum 5 since 6.12.122 and 7.3.8, not in 7.2.
+        (6, 12, 110..=121, _) | (7, 2, _, _) | (7, 3, 0..=7, _) => Erratum::LayeredRefer.into(),
 
         // 7.0, 7.1: EOL, errata 1, 2 and 3 fixed (erratum 3 fix landed via errata/abi-1.h).
-        (7, 0, _, _) | (7, 1, _, _) => Erratum::WhiteoutCreation.into(),
+        (7, 0, _, _) | (7, 1, _, _) => Erratum::WhiteoutCreation | Erratum::LayeredRefer,
 
         // 6.4, 6.7, 6.10: EOL, no errata interface on stable.kernel.
         // Future or unknown kernel: assume all errata backported.
@@ -250,6 +268,13 @@ fn errata_unknown_bits_dropped() {
     assert_eq!(from_kernel_bits(known.bits() | unknown), known);
     assert!(from_kernel_bits(unknown).is_empty());
     assert_eq!(from_kernel_bits(u32::MAX), known);
+}
+
+#[test]
+fn errata_layered_refer_since_v4() {
+    // The kernel declares it for ABI 4, whereas LANDLOCK_ACCESS_FS_REFER comes with ABI 2.
+    assert!(!BitFlags::<Erratum>::from(ABI::V3).contains(Erratum::LayeredRefer));
+    assert!(BitFlags::<Erratum>::from(ABI::V4).contains(Erratum::LayeredRefer));
 }
 
 #[test]
