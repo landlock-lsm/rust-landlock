@@ -29,8 +29,8 @@
 //!
 //! # Current limitations
 //!
-//! This crate exposes the Landlock features available as of Linux 7.2
-//! (Landlock [ABI v10](ABI::V10))
+//! This crate exposes the Landlock features available as of Linux 7.4
+//! (Landlock [ABI v12](ABI::V12))
 //! and then inherits some [kernel limitations](https://www.kernel.org/doc/html/latest/userspace-api/landlock.html#current-limitations)
 //! that will be addressed with future kernel releases
 //! (e.g., arbitrary mounts are always denied).
@@ -98,7 +98,7 @@
 #[macro_use]
 extern crate lazy_static;
 
-pub use access::{Access, HandledAccess};
+pub use access::{Access, HandledAccess, QuietHandledAccess};
 pub use compat::{CompatLevel, Compatible, LandlockStatus, ABI};
 pub use enumflags2::{make_bitflags, BitFlags};
 pub use errata::Erratum;
@@ -110,16 +110,17 @@ pub use errors::{
 pub use flags::{RestrictSelfFlag, SyscallFlag};
 pub use fs::{path_beneath_rules, AccessFs, PathBeneath, PathFd};
 pub use net::{AccessNet, NetPort};
+pub use permission::{CapabilityRule, NamespaceRule, Permission};
 pub use restrict_self::{RestrictSelf, RestrictSelfAttr, RestrictSelfStatus};
 pub use ruleset::{
-    RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
+    QuietRule, RestrictionStatus, Rule, Ruleset, RulesetAttr, RulesetCreated, RulesetCreatedAttr,
     RulesetStatus,
 };
 pub use scope::Scope;
 
-use access::PrivateHandledAccess;
+use access::{PrivateHandledAccess, PrivateQuietHandledAccess};
 use compat::{CompatResult, CompatState, Compatibility, TailoredCompatLevel, TryCompat};
-use ruleset::PrivateRule;
+use ruleset::{PrivateQuietRule, PrivateRule};
 
 #[cfg(test)]
 use compat::{can_emulate, get_errno_from_landlock_status};
@@ -135,6 +136,7 @@ mod errors;
 mod flags;
 mod fs;
 mod net;
+mod permission;
 mod prctl;
 mod restrict_self;
 mod ruleset;
@@ -148,6 +150,7 @@ mod private {
     impl Sealed for crate::AccessFs {}
     impl Sealed for crate::AccessNet {}
     impl Sealed for crate::Scope {}
+    impl Sealed for crate::Permission {}
     impl Sealed for crate::RestrictSelfFlag {}
 }
 
@@ -220,10 +223,15 @@ mod tests {
     // mocked ABI is emulatable on the running kernel.  Within the half-open
     // range ending at plateau_end, emulation uses partial instead of full.
     // Outside that range, emulation retains the full-support boundary.
+    // When `uses_nnp_flag` is true (ruleset enforcement with default
+    // `no_new_privs(true)`), mocked ABIs >= V11 that enforce a ruleset pass
+    // LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS and therefore require at least
+    // ABI v11 on the running kernel.
     fn check_support<B, S, F, OkFn, ErrFn>(
         partial: ABI,
         plateau_end: Option<ABI>,
         full: Option<ABI>,
+        uses_nnp_flag: bool,
         check: F,
         assert_ok: OkFn,
         assert_err: ErrFn,
@@ -232,7 +240,7 @@ mod tests {
         F: Fn(B) -> Result<S, TestRulesetError> + Send + Copy + 'static,
         S: std::fmt::Debug + Send + 'static,
         OkFn: Fn(ABI, Result<S, TestRulesetError>),
-        ErrFn: Fn(Result<S, TestRulesetError>),
+        ErrFn: Fn(ABI, Result<S, TestRulesetError>),
     {
         validate_partial_support(partial, plateau_end, full);
         for abi in ABI::iter() {
@@ -243,7 +251,9 @@ mod tests {
 
             // Useful for failed tests and with cargo test -- --show-output
             println!("Checking ABI {abi:?}: received {ret:#?}");
-            let emulation_full = if plateau_end.is_some_and(|end| partial <= abi && abi < end) {
+            let emulation_full = if uses_nnp_flag && abi >= ABI::V11 && abi >= partial {
+                Some(full.map_or(ABI::V11, |f| f.max(ABI::V11)))
+            } else if plateau_end.is_some_and(|end| partial <= abi && abi < end) {
                 Some(partial)
             } else {
                 full
@@ -251,7 +261,7 @@ mod tests {
             if can_emulate(abi, partial, emulation_full) {
                 assert_ok(abi, ret);
             } else {
-                assert_err(ret);
+                assert_err(abi, ret);
             }
         }
     }
@@ -270,6 +280,7 @@ mod tests {
             partial,
             plateau_end,
             full,
+            true,
             check,
             |abi, ret| {
                 if abi < partial && error_if_abi_lt_partial {
@@ -302,7 +313,7 @@ mod tests {
                     ))
                 }
             },
-            |ret| {
+            |abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, EINVAL (e.g. when an unknown
                 // access right is provided), or E2BIG (e.g. when there is an unknown field in a
                 // Landlock syscall attribute).
@@ -323,10 +334,21 @@ mod tests {
                     }
                     // restrict_self flags may be rejected by the kernel with EINVAL
                     // when the mock ABI is higher than the running kernel's ABI.
+                    // On Linux < 7.3 without no_new_privs set (because ABI::V11+ skips
+                    // prctl(PR_SET_NO_NEW_PRIVS) in favor of
+                    // LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS), landlock_restrict_self()
+                    // checks no_new_privs (EPERM) before checking unknown flags (EINVAL).
                     Err(TestRulesetError::Ruleset(RulesetError::RestrictSelf(
                         RestrictSelfError::RestrictSelfCall { ref source },
                     ))) => {
-                        assert_eq!(source.raw_os_error(), Some(libc::EINVAL));
+                        if abi >= ABI::V11 {
+                            assert!(matches!(
+                                source.raw_os_error(),
+                                Some(libc::EINVAL | libc::EPERM)
+                            ));
+                        } else {
+                            assert_eq!(source.raw_os_error(), Some(libc::EINVAL));
+                        }
                     }
                     _ => unreachable!(),
                 }
@@ -347,6 +369,7 @@ mod tests {
             partial,
             None,
             full,
+            false,
             check,
             |abi, ret| {
                 let landlock_status: LandlockStatus = abi.into();
@@ -356,7 +379,7 @@ mod tests {
                     Ok(RestrictSelfStatus { landlock, .. }) if landlock == landlock_status
                 ));
             },
-            |ret| {
+            |_abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, or EINVAL (e.g. when actual_flags
                 // carries bits unknown to the running kernel).  Unlike check_ruleset_support,
                 // landlock_restrict_self() is the first syscall here, so ENOSYS is possible when
@@ -904,5 +927,223 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[test]
+    fn abi_v11_no_new_privs() {
+        use crate::compat::TEST_ABI;
+
+        if *TEST_ABI == ABI::Unsupported {
+            return;
+        }
+
+        // Case 1: Default Ruleset enforces no_new_privs on the running kernel
+        // (via LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS on ABI v11+, or prctl() below).
+        // Case 2: Mocked ABI::V11 passes LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS directly:
+        // succeeds and sets no_new_privs on ABI v11+, or fails on ABI < v11 without
+        // modifying no_new_privs (EPERM when Linux < 7.3 checks no_new_privs before
+        // unknown flags, or EINVAL if no_new_privs / CAP_SYS_ADMIN is already held).
+        // Case 3: no_new_privs(false) on mocked ABI::V11 must not pass the flag or set
+        // no_new_privs on any Landlock-capable kernel.
+        for case in 1..=3 {
+            std::thread::spawn(move || {
+                let nnp_before = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                match case {
+                    1 => {
+                        let status = Ruleset::default()
+                            .handle_access(AccessFs::Execute)
+                            .unwrap()
+                            .create()
+                            .unwrap()
+                            .restrict_self()
+                            .unwrap();
+                        let nnp_after =
+                            unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                        assert_eq!(status.ruleset, RulesetStatus::FullyEnforced);
+                        assert!(status.no_new_privs);
+                        assert_eq!(nnp_after, 1);
+                    }
+                    2 => {
+                        let ret = Ruleset::from(ABI::V11)
+                            .handle_access(AccessFs::Execute)
+                            .unwrap()
+                            .create()
+                            .unwrap()
+                            .restrict_self();
+                        let nnp_after =
+                            unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                        if *TEST_ABI >= ABI::V11 {
+                            assert!(matches!(
+                                ret,
+                                Ok(RestrictionStatus {
+                                    ruleset: RulesetStatus::FullyEnforced,
+                                    no_new_privs: true,
+                                    ..
+                                })
+                            ));
+                            assert_eq!(nnp_after, 1);
+                        } else {
+                            // Linux < 7.3 checks no_new_privs (EPERM) before checking unknown
+                            // restrict_self flags (EINVAL).
+                            assert!(
+                                matches!(
+                                    ret,
+                                    Err(RulesetError::RestrictSelf(
+                                        RestrictSelfError::RestrictSelfCall { ref source }
+                                    )) if matches!(
+                                        source.raw_os_error(),
+                                        Some(libc::EINVAL | libc::EPERM)
+                                    )
+                                ),
+                                "unexpected result: {ret:?}"
+                            );
+                            assert_eq!(nnp_after, nnp_before);
+                        }
+                    }
+                    3 => {
+                        let ret = Ruleset::from(ABI::V11)
+                            .handle_access(AccessFs::Execute)
+                            .unwrap()
+                            .create()
+                            .unwrap()
+                            .no_new_privs(false)
+                            .restrict_self();
+                        let nnp_after =
+                            unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                        match ret {
+                            Ok(status) => assert!(!status.no_new_privs),
+                            Err(RulesetError::RestrictSelf(
+                                RestrictSelfError::RestrictSelfCall { ref source },
+                            )) => assert_eq!(source.raw_os_error(), Some(libc::EPERM)),
+                            Err(err) => panic!("unexpected error: {err:?}"),
+                        }
+                        assert_eq!(nnp_after, nnp_before);
+                    }
+                    _ => unreachable!(),
+                }
+            })
+            .join()
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn abi_v12_permissions() {
+        // Permission flags first appear in ABI v12, with no adjacent lower
+        // handled access to combine them with.  Test them alone (including
+        // both allow and quiet-only rules), like abi_v2_refer_only.
+        const CAP_CHOWN: u64 = 1u64 << 0;
+        const CAP_SYS_ADMIN: u64 = 1u64 << 21;
+
+        check_ruleset_support(
+            ABI::V12,
+            Some(ABI::V12),
+            move |ruleset: Ruleset| -> _ {
+                Ok(ruleset
+                    .handle_access(Permission::from_all(ABI::V12))?
+                    .create()?
+                    .add_rule(NamespaceRule::new(libc::CLONE_NEWUTS as u64))?
+                    .add_rule(
+                        NamespaceRule::new(0).quiet_namespace_types(libc::CLONE_NEWNET as u64),
+                    )?
+                    .add_rule(CapabilityRule::new(CAP_CHOWN))?
+                    .add_rule(CapabilityRule::new(0).quiet_capabilities(CAP_SYS_ADMIN))?
+                    .restrict_self()?)
+            },
+            false,
+        );
+    }
+
+    #[test]
+    fn abi_v12_namespace_and_capability_enforcement() {
+        use crate::compat::TEST_ABI;
+
+        if *TEST_ABI < ABI::V12 {
+            return;
+        }
+
+        const CAP_SYS_ADMIN: u64 = 1u64 << 21;
+        const SKIP: i32 = 77;
+
+        // Scenario 0: empty allow-lists deny both sethostname (CAP_SYS_ADMIN) and CLONE_NEWUSER.
+        // Scenario 1: allowing CAP_SYS_ADMIN permits sethostname while still denying CLONE_NEWUSER.
+        // Scenario 2: allowing CLONE_NEWUSER permits nested userns while still denying sethostname.
+        for (scenario, allow_cap_sys_admin, allow_userns) in
+            [(0, false, false), (1, true, false), (2, false, true)]
+        {
+            match unsafe { libc::fork() } {
+                -1 => panic!("fork() failed: {}", std::io::Error::last_os_error()),
+                0 => {
+                    let code = std::panic::catch_unwind(|| {
+                        let uid = unsafe { libc::geteuid() };
+                        let gid = unsafe { libc::getegid() };
+                        // Enter a user + UTS namespace first so the child holds CAP_SYS_ADMIN
+                        // in that namespace; any later denial comes from Landlock, not DAC.
+                        if unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWUTS) } != 0 {
+                            let err = std::io::Error::last_os_error();
+                            if matches!(
+                                err.raw_os_error(),
+                                Some(libc::EPERM | libc::EACCES | libc::ENOSPC | libc::EINVAL)
+                            ) {
+                                // Unprivileged user namespaces may be restricted by AppArmor
+                                // (kernel.apparmor_restrict_unprivileged_userns=1), sysctls,
+                                // or container/kernel limits.
+                                return SKIP;
+                            }
+                            return 2;
+                        }
+                        if std::fs::write("/proc/self/setgroups", "deny\n").is_err()
+                            || std::fs::write("/proc/self/gid_map", format!("0 {gid} 1\n")).is_err()
+                            || std::fs::write("/proc/self/uid_map", format!("0 {uid} 1\n")).is_err()
+                        {
+                            return 2;
+                        }
+
+                        let mut ruleset = Ruleset::default()
+                            .handle_access(Permission::from_all(ABI::V12))
+                            .unwrap()
+                            .create()
+                            .unwrap();
+                        if allow_cap_sys_admin {
+                            ruleset = ruleset
+                                .add_rule(CapabilityRule::new(CAP_SYS_ADMIN))
+                                .unwrap();
+                        }
+                        if allow_userns {
+                            ruleset = ruleset
+                                .add_rule(NamespaceRule::new(libc::CLONE_NEWUSER as u64))
+                                .unwrap();
+                        }
+                        ruleset.restrict_self().unwrap();
+
+                        let named_ok =
+                            unsafe { libc::sethostname(b"landlock".as_ptr().cast(), 8) } == 0;
+                        let nested_ok = unsafe { libc::unshare(libc::CLONE_NEWUSER) } == 0;
+                        if named_ok == allow_cap_sys_admin && nested_ok == allow_userns {
+                            0
+                        } else {
+                            1
+                        }
+                    })
+                    .unwrap_or(3);
+                    unsafe { libc::_exit(code) };
+                }
+                pid => {
+                    let mut wstatus: libc::c_int = 0;
+                    let ret = unsafe { libc::waitpid(pid, &mut wstatus, 0) };
+                    assert_eq!(ret, pid);
+                    assert!(libc::WIFEXITED(wstatus));
+                    let status = libc::WEXITSTATUS(wstatus);
+                    if status == SKIP {
+                        eprintln!(
+                            "Skipping abi_v12_namespace_and_capability_enforcement: \
+                             unprivileged user namespaces unavailable"
+                        );
+                        return;
+                    }
+                    assert_eq!(status, 0, "abi_v12 scenario={scenario}");
+                }
+            }
+        }
     }
 }

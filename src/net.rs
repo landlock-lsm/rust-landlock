@@ -5,7 +5,8 @@ use crate::ruleset::QuietRuleCompatibility;
 use crate::{
     uapi, Access, AddRuleError, AddRulesError, CompatError, CompatLevel, CompatResult, CompatState,
     Compatible, HandleAccessError, HandleAccessesError, HandledAccess, PrivateHandledAccess,
-    PrivateRule, Rule, Ruleset, RulesetCreated, TailoredCompatLevel, TryCompat, ABI,
+    PrivateQuietHandledAccess, PrivateQuietRule, PrivateRule, QuietHandledAccess, QuietRule, Rule,
+    Ruleset, RulesetCreated, TailoredCompatLevel, TryCompat, ABI,
 };
 use enumflags2::{bitflags, BitFlags};
 use std::mem::zeroed;
@@ -82,7 +83,9 @@ impl Access for AccessNet {
             ABI::V4 | ABI::V5 | ABI::V6 | ABI::V7 | ABI::V8 | ABI::V9 => {
                 AccessNet::BindTcp | AccessNet::ConnectTcp
             }
-            ABI::V10 => Self::from_all(ABI::V9) | AccessNet::BindUdp | AccessNet::ConnectSendUdp,
+            ABI::V10 | ABI::V11 | ABI::V12 => {
+                Self::from_all(ABI::V9) | AccessNet::BindUdp | AccessNet::ConnectSendUdp
+            }
         }
     }
 }
@@ -96,9 +99,13 @@ fn access_net_from_all() {
     assert_eq!(AccessNet::from_all(ABI::V4), tcp);
     assert_eq!(AccessNet::from_all(ABI::V9), tcp);
     assert_eq!(AccessNet::from_all(ABI::V10), tcp | udp);
+    assert_eq!(AccessNet::from_all(ABI::V11), tcp | udp);
+    assert_eq!(AccessNet::from_all(ABI::V12), tcp | udp);
 }
 
 impl HandledAccess for AccessNet {}
+
+impl QuietHandledAccess for AccessNet {}
 
 impl PrivateHandledAccess for AccessNet {
     fn ruleset_handle_access(
@@ -108,17 +115,6 @@ impl PrivateHandledAccess for AccessNet {
         ruleset
             .net
             .request(access, &mut ruleset.compat)
-            .map_err(HandleAccessError::Compat)?;
-        Ok(())
-    }
-
-    fn ruleset_quiet_access(
-        ruleset: &mut Ruleset,
-        access: BitFlags<Self>,
-    ) -> Result<(), HandleAccessesError> {
-        ruleset
-            .net
-            .request_quiet(access, &mut ruleset.compat)
             .map_err(HandleAccessError::Compat)?;
         Ok(())
     }
@@ -133,6 +129,19 @@ impl PrivateHandledAccess for AccessNet {
 
     fn into_handle_accesses_error(error: HandleAccessError<Self>) -> HandleAccessesError {
         HandleAccessesError::Net(error)
+    }
+}
+
+impl PrivateQuietHandledAccess for AccessNet {
+    fn ruleset_quiet_access(
+        ruleset: &mut Ruleset,
+        access: BitFlags<Self>,
+    ) -> Result<(), HandleAccessesError> {
+        ruleset
+            .net
+            .request_quiet(access, &mut ruleset.compat)
+            .map_err(HandleAccessError::Compat)?;
+        Ok(())
     }
 }
 
@@ -183,6 +192,14 @@ impl NetPort {
 
 impl Rule<AccessNet> for NetPort {}
 
+impl QuietRule<AccessNet> for NetPort {}
+
+impl PrivateQuietRule<AccessNet> for NetPort {
+    fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
+}
+
 impl PrivateRule<AccessNet> for NetPort {
     const TYPE_ID: uapi::landlock_rule_type = uapi::landlock_rule_type_LANDLOCK_RULE_NET_PORT;
 
@@ -208,10 +225,6 @@ impl PrivateRule<AccessNet> for NetPort {
             return Err(AddRuleError::<AccessNet>::MissingQuietAccess.into());
         }
         Ok(())
-    }
-
-    fn set_quiet(&mut self, quiet: bool) {
-        self.quiet = quiet;
     }
 
     fn set_quiet_compatibility(&mut self, compatibility: QuietRuleCompatibility) {

@@ -19,6 +19,12 @@ pub trait Access: BitFlag + private::Sealed {
 // This HandledAccess trait is useful to document the API.
 pub trait HandledAccess: Access {}
 
+/// Handled access category that supports ruleset-level quiet access masks via
+/// [`RulesetAttr::quiet_access()`](crate::RulesetAttr::quiet_access).
+///
+/// This trait is sealed and cannot be implemented outside of this crate.
+pub trait QuietHandledAccess: HandledAccess {}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Requested {}
 
@@ -156,20 +162,24 @@ pub trait PrivateHandledAccess: HandledAccess {
     where
         Self: Access;
 
-    fn ruleset_quiet_access(
-        ruleset: &mut Ruleset,
-        access: BitFlags<Self>,
-    ) -> Result<(), HandleAccessesError>
-    where
-        Self: Access;
-
-    fn ruleset_has_effective_quiet_access(ruleset: &RulesetCreated, abi: ABI) -> bool;
+    fn ruleset_has_effective_quiet_access(_ruleset: &RulesetCreated, _abi: ABI) -> bool {
+        false
+    }
 
     fn into_add_rules_error(error: AddRuleError<Self>) -> AddRulesError
     where
         Self: Access;
 
     fn into_handle_accesses_error(error: HandleAccessError<Self>) -> HandleAccessesError
+    where
+        Self: Access;
+}
+
+pub trait PrivateQuietHandledAccess: QuietHandledAccess + PrivateHandledAccess {
+    fn ruleset_quiet_access(
+        ruleset: &mut Ruleset,
+        access: BitFlags<Self>,
+    ) -> Result<(), HandleAccessesError>
     where
         Self: Access;
 }

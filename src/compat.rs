@@ -82,6 +82,13 @@ pub enum ABI {
     /// Tenth Landlock ABI, introduced with
     /// [Linux 7.2](https://git.kernel.org/stable/c/5e2e14749c3d969e263a879db104db6e9f0eb484).
     V10 = 10,
+    /// Eleventh Landlock ABI, introduced with
+    /// [Linux 7.3](https://git.kernel.org/stable/c/6887c03bf2600beaa1a24e0a8c00053c236c1071).
+    V11 = 11,
+    /// Twelfth Landlock ABI, introduced with Linux 7.4
+    /// ([namespaces](https://git.kernel.org/stable/c/15dd86021b57) and
+    /// [capabilities](https://git.kernel.org/stable/c/97c8386f1d74)).
+    V12 = 12,
 }
 
 // ABI should not be dynamically created (in other crates) according to the running kernel
@@ -110,8 +117,10 @@ impl From<i32> for ABI {
             7 => ABI::V7,
             8 => ABI::V8,
             9 => ABI::V9,
+            10 => ABI::V10,
+            11 => ABI::V11,
             // Returns the greatest known ABI.
-            _ => ABI::V10,
+            _ => ABI::V12,
         }
     }
 }
@@ -626,7 +635,7 @@ pub trait Compatible: Sized + private::OptionCompatLevelMut {
     ///         // However, this ruleset may also handle other (future) access rights
     ///         // if they are supported by the running kernel.
     ///         .set_compatibility(CompatLevel::BestEffort)
-    ///         .handle_access(AccessFs::from_all(ABI::V10))?
+    ///         .handle_access(AccessFs::from_all(ABI::V12))?
     ///         .create()?)
     /// }
     /// ```
@@ -655,7 +664,7 @@ pub trait Compatible: Sized + private::OptionCompatLevelMut {
     ///         // if they are supported by the running kernel,
     ///         // but without returning any error otherwise.
     ///         .set_compatibility(CompatLevel::BestEffort)
-    ///         .handle_access(AccessFs::from_all(ABI::V10))?
+    ///         .handle_access(AccessFs::from_all(ABI::V12))?
     ///         .create()?)
     /// }
     /// ```
