@@ -9,7 +9,7 @@ use crate::{
     uapi, AccessFs, AccessNet, AddRuleError, AddRulesError, BitFlags, CompatLevel, CompatState,
     Compatibility, Compatible, CreateRulesetError, HandledAccess, LandlockStatus,
     PrivateHandledAccess, RestrictSelfAttr, RestrictSelfError, RulesetError, Scope, ScopeError,
-    TryCompat,
+    TryCompat, ABI,
 };
 use std::io::Error;
 use std::mem::size_of_val;
@@ -100,7 +100,9 @@ impl From<CompatState> for RulesetStatus {
 pub struct RestrictionStatus {
     /// Status of the Landlock ruleset enforcement.
     pub ruleset: RulesetStatus,
-    /// Status of `prctl(2)`'s `PR_SET_NO_NEW_PRIVS` enforcement.
+    /// Status of `no_new_privs` enforcement (via `LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS` since
+    /// Landlock [ABI v11](crate::ABI::V11) when enforcing a ruleset, or `prctl(2)`'s
+    /// `PR_SET_NO_NEW_PRIVS` otherwise).
     pub no_new_privs: bool,
     /// Status of Landlock for the running kernel.
     pub landlock: LandlockStatus,
@@ -442,6 +444,7 @@ impl Ruleset {
                         quiet_access_fs: effective_fs.quiet.bits(),
                         quiet_access_net: effective_net.quiet.bits(),
                         quiet_scoped: effective_scoped.quiet.bits(),
+                        handled_permissions: 0,
                     };
                     match unsafe { uapi::landlock_create_ruleset(&attr, size_of_val(&attr), 0) } {
                         fd if fd >= 0 => Ok(RulesetCreated::new(
@@ -1236,11 +1239,18 @@ pub trait RulesetCreatedAttr:
         Ok(self)
     }
 
-    /// Configures the ruleset to call `prctl(2)` with the `PR_SET_NO_NEW_PRIVS` command
-    /// in [`restrict_self()`](RulesetCreated::restrict_self).
+    /// Configures whether [`restrict_self()`](RulesetCreated::restrict_self) enforces
+    /// `no_new_privs`.  Defaults to `true`.
     ///
-    /// This `prctl(2)` call is never ignored, even if an error was encountered on a [`Ruleset`] or
-    /// [`RulesetCreated`] method call while [`CompatLevel::SoftRequirement`] was set.
+    /// On Landlock [ABI v11](crate::ABI::V11) and later, when enforcing a ruleset, this uses
+    /// `LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS` so `no_new_privs` is set atomically if and only if
+    /// `landlock_restrict_self(2)` succeeds.  On older kernels, or when no ruleset is enforced
+    /// (e.g., Landlock is unsupported or ignored via [`CompatLevel::SoftRequirement`]), this falls
+    /// back to `prctl(2)` with `PR_SET_NO_NEW_PRIVS`.
+    ///
+    /// This `no_new_privs` enforcement is never ignored when falling back to `prctl(2)`, even if
+    /// an error was encountered on a [`Ruleset`] or [`RulesetCreated`] method call while
+    /// [`CompatLevel::SoftRequirement`] was set.
     fn no_new_privs(mut self, yes: bool) -> Self {
         <Self as AsMut<RulesetCreated>>::as_mut(&mut self).no_new_privs = yes;
         self
@@ -1319,25 +1329,41 @@ impl RulesetCreated {
         }
     }
 
+    fn restrict_self_flags(&self) -> (u32, bool) {
+        // ABI v11 can set no_new_privs atomically inside landlock_restrict_self() if and only if
+        // enforcement succeeds.  This flag requires a ruleset, so Dummy/No states and kernels
+        // older than ABI v11 keep the prctl(2) fallback.
+        let use_nnp_flag = self.no_new_privs
+            && self.compat.abi() >= ABI::V11
+            && matches!(self.compat.state, CompatState::Full | CompatState::Partial);
+        let mut flags = self.actual_restrict_self_flags;
+        if use_nnp_flag {
+            flags |= uapi::LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS;
+        }
+        (flags, use_nnp_flag)
+    }
+
     /// Attempts to restrict the calling thread with the ruleset
     /// according to the best-effort configuration
     /// (see [`RulesetCreated::set_compatibility()`] and [`CompatLevel::BestEffort`]).
-    /// Call `prctl(2)` with the `PR_SET_NO_NEW_PRIVS`
-    /// according to the ruleset configuration.
+    /// Enforces `no_new_privs` according to the ruleset configuration, using
+    /// `LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS` since Landlock [ABI v11](crate::ABI::V11)
+    /// when enforcing a ruleset, or `prctl(2)` with `PR_SET_NO_NEW_PRIVS` otherwise.
     ///
     /// On error, returns a wrapped [`RestrictSelfError`].
     pub fn restrict_self(mut self) -> Result<RestrictionStatus, RulesetError> {
         let mut body = || -> Result<RestrictionStatus, RestrictSelfError> {
+            let (restrict_flags, use_nnp_flag) = self.restrict_self_flags();
             // Enforce no_new_privs even if something failed with SoftRequirement. The rationale is
             // that no_new_privs should not be an issue on its own if it is not explicitly
             // deactivated.
-            let enforced_nnp = if self.no_new_privs {
+            let enforced_nnp = if self.no_new_privs && !use_nnp_flag {
                 try_set_no_new_privs(&mut self.compat)?
             } else {
                 false
             };
 
-            let raw = self.actual_restrict_self_flags;
+            let raw = restrict_flags;
             let log_same_exec = RestrictSelfFlag::LogSameExec.is_set(raw);
             let log_new_exec = RestrictSelfFlag::LogNewExec.is_set(raw);
             let log_subdomains = RestrictSelfFlag::LogSubdomains.is_set(raw);
@@ -1358,15 +1384,13 @@ impl RulesetCreated {
                     assert!(self.fd.is_some());
                     // Does not consume ruleset FD, which will be automatically closed after this block.
                     let fd = self.fd.as_ref().map(|f| f.as_raw_fd()).unwrap_or(-1);
-                    match unsafe {
-                        uapi::landlock_restrict_self(fd, self.actual_restrict_self_flags)
-                    } {
+                    match unsafe { uapi::landlock_restrict_self(fd, restrict_flags) } {
                         0 => {
                             self.compat.update(CompatState::Full);
                             Ok(RestrictionStatus {
                                 ruleset: self.compat.state.into(),
                                 landlock: self.compat.status(),
-                                no_new_privs: enforced_nnp,
+                                no_new_privs: enforced_nnp || use_nnp_flag,
                                 log_same_exec,
                                 log_new_exec,
                                 log_subdomains,
@@ -1848,6 +1872,119 @@ fn unsupported_handled_access() {
             CompatError::Access(AccessError::Empty)
         )))
     ));
+}
+
+#[test]
+fn ruleset_created_no_new_privs_flag() {
+    // ABI < V11 uses the prctl(2) fallback instead of LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS.
+    let ruleset = Ruleset::from(ABI::V10)
+        .handle_access(AccessFs::Execute)
+        .unwrap();
+    let ruleset_created = RulesetCreated::new(ruleset, None);
+    assert_eq!(ruleset_created.restrict_self_flags(), (0, false));
+
+    // ABI >= V11 uses LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS for Full and Partial states.
+    let ruleset = Ruleset::from(ABI::V11)
+        .handle_access(AccessFs::Execute)
+        .unwrap();
+    let ruleset_created = RulesetCreated::new(ruleset, None);
+    assert_eq!(
+        ruleset_created.restrict_self_flags(),
+        (uapi::LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS, true)
+    );
+
+    let mut ruleset = Ruleset::from(ABI::V11)
+        .handle_access(AccessFs::Execute)
+        .unwrap();
+    ruleset.compat.state = CompatState::Partial;
+    let ruleset_created = RulesetCreated::new(ruleset, None);
+    assert_eq!(
+        ruleset_created.restrict_self_flags(),
+        (uapi::LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS, true)
+    );
+
+    // Opting out with no_new_privs(false) disables the flag.
+    let ruleset = Ruleset::from(ABI::V11)
+        .handle_access(AccessFs::Execute)
+        .unwrap();
+    let ruleset_created = RulesetCreated::new(ruleset, None).no_new_privs(false);
+    assert_eq!(ruleset_created.restrict_self_flags(), (0, false));
+
+    // Dummy state has no ruleset FD, so it keeps the prctl(2) fallback.
+    let mut ruleset = Ruleset::from(ABI::V11)
+        .handle_access(AccessFs::Execute)
+        .unwrap();
+    ruleset.compat.state = CompatState::Dummy;
+    let ruleset_created = RulesetCreated::new(ruleset, None);
+    assert_eq!(ruleset_created.restrict_self_flags(), (0, false));
+
+    // Composes with other restrict_self flags such as TSYNC.
+    let ruleset = Ruleset::from(ABI::V11)
+        .handle_access(AccessFs::Execute)
+        .unwrap();
+    let ruleset_created = RulesetCreated::new(ruleset, None)
+        .all_threads(true)
+        .unwrap();
+    assert_eq!(
+        ruleset_created.restrict_self_flags(),
+        (
+            uapi::LANDLOCK_RESTRICT_SELF_TSYNC | uapi::LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS,
+            true
+        )
+    );
+}
+
+#[test]
+fn ruleset_created_no_new_privs_atomic_on_failure() {
+    use crate::compat::TEST_ABI;
+    use std::fs::File;
+
+    if *TEST_ABI == ABI::Unsupported {
+        return;
+    }
+
+    // Passing a non-ruleset FD makes landlock_restrict_self() fail.
+    // On ABI v11+, LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS is used instead of a prior prctl(),
+    // so a failed enforcement must not change the thread's no_new_privs state.
+    // On ABI v10, the prctl() fallback runs before landlock_restrict_self(), setting no_new_privs.
+    for (abi, expect_nnp_after_failure) in [(ABI::V11, false), (ABI::V10, true)] {
+        std::thread::spawn(move || {
+            let nnp_before = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+            let bad_fd: OwnedFd = File::open("/").unwrap().into();
+            let ruleset = Ruleset::from(abi).handle_access(AccessFs::Execute).unwrap();
+            let err = RulesetCreated::new(ruleset, Some(bad_fd))
+                .restrict_self()
+                .unwrap_err();
+            match err {
+                RulesetError::RestrictSelf(RestrictSelfError::RestrictSelfCall { source }) => {
+                    if abi == ABI::V11 && *TEST_ABI < ABI::V11 {
+                        // Linux < 7.3 checks no_new_privs (EPERM) before checking unknown
+                        // restrict_self flags (EINVAL).
+                        assert!(
+                            matches!(source.raw_os_error(), Some(libc::EINVAL | libc::EPERM)),
+                            "abi={abi:?}, err={source:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            source.raw_os_error(),
+                            Some(libc::EBADFD),
+                            "abi={abi:?}, err={source:?}"
+                        );
+                    }
+                }
+                other => panic!("abi={abi:?}, unexpected error: {other:?}"),
+            }
+            let nnp_after = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+            let expected_nnp = if expect_nnp_after_failure {
+                1
+            } else {
+                nnp_before
+            };
+            assert_eq!(nnp_after, expected_nnp, "abi={abi:?}");
+        })
+        .join()
+        .unwrap();
+    }
 }
 
 #[test]

@@ -29,8 +29,8 @@
 //!
 //! # Current limitations
 //!
-//! This crate exposes the Landlock features available as of Linux 7.2
-//! (Landlock [ABI v10](ABI::V10))
+//! This crate exposes the Landlock features available as of Linux 7.3
+//! (Landlock [ABI v11](ABI::V11))
 //! and then inherits some [kernel limitations](https://www.kernel.org/doc/html/latest/userspace-api/landlock.html#current-limitations)
 //! that will be addressed with future kernel releases
 //! (e.g., arbitrary mounts are always denied).
@@ -220,10 +220,15 @@ mod tests {
     // mocked ABI is emulatable on the running kernel.  Within the half-open
     // range ending at plateau_end, emulation uses partial instead of full.
     // Outside that range, emulation retains the full-support boundary.
+    // When `uses_nnp_flag` is true (ruleset enforcement with default
+    // `no_new_privs(true)`), mocked ABIs >= V11 that enforce a ruleset pass
+    // LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS and therefore require at least
+    // ABI v11 on the running kernel.
     fn check_support<B, S, F, OkFn, ErrFn>(
         partial: ABI,
         plateau_end: Option<ABI>,
         full: Option<ABI>,
+        uses_nnp_flag: bool,
         check: F,
         assert_ok: OkFn,
         assert_err: ErrFn,
@@ -232,7 +237,7 @@ mod tests {
         F: Fn(B) -> Result<S, TestRulesetError> + Send + Copy + 'static,
         S: std::fmt::Debug + Send + 'static,
         OkFn: Fn(ABI, Result<S, TestRulesetError>),
-        ErrFn: Fn(Result<S, TestRulesetError>),
+        ErrFn: Fn(ABI, Result<S, TestRulesetError>),
     {
         validate_partial_support(partial, plateau_end, full);
         for abi in ABI::iter() {
@@ -243,7 +248,9 @@ mod tests {
 
             // Useful for failed tests and with cargo test -- --show-output
             println!("Checking ABI {abi:?}: received {ret:#?}");
-            let emulation_full = if plateau_end.is_some_and(|end| partial <= abi && abi < end) {
+            let emulation_full = if uses_nnp_flag && abi >= ABI::V11 && abi >= partial {
+                Some(full.map_or(ABI::V11, |f| f.max(ABI::V11)))
+            } else if plateau_end.is_some_and(|end| partial <= abi && abi < end) {
                 Some(partial)
             } else {
                 full
@@ -251,7 +258,7 @@ mod tests {
             if can_emulate(abi, partial, emulation_full) {
                 assert_ok(abi, ret);
             } else {
-                assert_err(ret);
+                assert_err(abi, ret);
             }
         }
     }
@@ -270,6 +277,7 @@ mod tests {
             partial,
             plateau_end,
             full,
+            true,
             check,
             |abi, ret| {
                 if abi < partial && error_if_abi_lt_partial {
@@ -302,7 +310,7 @@ mod tests {
                     ))
                 }
             },
-            |ret| {
+            |abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, EINVAL (e.g. when an unknown
                 // access right is provided), or E2BIG (e.g. when there is an unknown field in a
                 // Landlock syscall attribute).
@@ -323,10 +331,21 @@ mod tests {
                     }
                     // restrict_self flags may be rejected by the kernel with EINVAL
                     // when the mock ABI is higher than the running kernel's ABI.
+                    // On Linux < 7.3 without no_new_privs set (because ABI::V11+ skips
+                    // prctl(PR_SET_NO_NEW_PRIVS) in favor of
+                    // LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS), landlock_restrict_self()
+                    // checks no_new_privs (EPERM) before checking unknown flags (EINVAL).
                     Err(TestRulesetError::Ruleset(RulesetError::RestrictSelf(
                         RestrictSelfError::RestrictSelfCall { ref source },
                     ))) => {
-                        assert_eq!(source.raw_os_error(), Some(libc::EINVAL));
+                        if abi >= ABI::V11 {
+                            assert!(matches!(
+                                source.raw_os_error(),
+                                Some(libc::EINVAL | libc::EPERM)
+                            ));
+                        } else {
+                            assert_eq!(source.raw_os_error(), Some(libc::EINVAL));
+                        }
                     }
                     _ => unreachable!(),
                 }
@@ -347,6 +366,7 @@ mod tests {
             partial,
             None,
             full,
+            false,
             check,
             |abi, ret| {
                 let landlock_status: LandlockStatus = abi.into();
@@ -356,7 +376,7 @@ mod tests {
                     Ok(RestrictSelfStatus { landlock, .. }) if landlock == landlock_status
                 ));
             },
-            |ret| {
+            |_abi, ret| {
                 // The errno value should be ENOSYS, EOPNOTSUPP, or EINVAL (e.g. when actual_flags
                 // carries bits unknown to the running kernel).  Unlike check_ruleset_support,
                 // landlock_restrict_self() is the first syscall here, so ENOSYS is possible when
@@ -904,5 +924,103 @@ mod tests {
             },
             false,
         );
+    }
+
+    #[test]
+    fn abi_v11_no_new_privs() {
+        use crate::compat::TEST_ABI;
+
+        if *TEST_ABI == ABI::Unsupported {
+            return;
+        }
+
+        // Case 1: Default Ruleset enforces no_new_privs on the running kernel
+        // (via LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS on ABI v11+, or prctl() below).
+        // Case 2: Mocked ABI::V11 passes LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS directly:
+        // succeeds and sets no_new_privs on ABI v11+, or fails on ABI < v11 without
+        // modifying no_new_privs (EPERM when Linux < 7.3 checks no_new_privs before
+        // unknown flags, or EINVAL if no_new_privs / CAP_SYS_ADMIN is already held).
+        // Case 3: no_new_privs(false) on mocked ABI::V11 must not pass the flag or set
+        // no_new_privs on any Landlock-capable kernel.
+        for case in 1..=3 {
+            std::thread::spawn(move || {
+                let nnp_before = unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                match case {
+                    1 => {
+                        let status = Ruleset::default()
+                            .handle_access(AccessFs::Execute)
+                            .unwrap()
+                            .create()
+                            .unwrap()
+                            .restrict_self()
+                            .unwrap();
+                        let nnp_after =
+                            unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                        assert_eq!(status.ruleset, RulesetStatus::FullyEnforced);
+                        assert!(status.no_new_privs);
+                        assert_eq!(nnp_after, 1);
+                    }
+                    2 => {
+                        let ret = Ruleset::from(ABI::V11)
+                            .handle_access(AccessFs::Execute)
+                            .unwrap()
+                            .create()
+                            .unwrap()
+                            .restrict_self();
+                        let nnp_after =
+                            unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                        if *TEST_ABI >= ABI::V11 {
+                            assert!(matches!(
+                                ret,
+                                Ok(RestrictionStatus {
+                                    ruleset: RulesetStatus::FullyEnforced,
+                                    no_new_privs: true,
+                                    ..
+                                })
+                            ));
+                            assert_eq!(nnp_after, 1);
+                        } else {
+                            // Linux < 7.3 checks no_new_privs (EPERM) before checking unknown
+                            // restrict_self flags (EINVAL).
+                            assert!(
+                                matches!(
+                                    ret,
+                                    Err(RulesetError::RestrictSelf(
+                                        RestrictSelfError::RestrictSelfCall { ref source }
+                                    )) if matches!(
+                                        source.raw_os_error(),
+                                        Some(libc::EINVAL | libc::EPERM)
+                                    )
+                                ),
+                                "unexpected result: {ret:?}"
+                            );
+                            assert_eq!(nnp_after, nnp_before);
+                        }
+                    }
+                    3 => {
+                        let ret = Ruleset::from(ABI::V11)
+                            .handle_access(AccessFs::Execute)
+                            .unwrap()
+                            .create()
+                            .unwrap()
+                            .no_new_privs(false)
+                            .restrict_self();
+                        let nnp_after =
+                            unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) };
+                        match ret {
+                            Ok(status) => assert!(!status.no_new_privs),
+                            Err(RulesetError::RestrictSelf(
+                                RestrictSelfError::RestrictSelfCall { ref source },
+                            )) => assert_eq!(source.raw_os_error(), Some(libc::EPERM)),
+                            Err(err) => panic!("unexpected error: {err:?}"),
+                        }
+                        assert_eq!(nnp_after, nnp_before);
+                    }
+                    _ => unreachable!(),
+                }
+            })
+            .join()
+            .unwrap();
+        }
     }
 }

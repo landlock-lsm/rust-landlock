@@ -7,6 +7,7 @@ pub const LANDLOCK_RESTRICT_SELF_LOG_SAME_EXEC_OFF: u32 = 1;
 pub const LANDLOCK_RESTRICT_SELF_LOG_NEW_EXEC_ON: u32 = 2;
 pub const LANDLOCK_RESTRICT_SELF_LOG_SUBDOMAINS_OFF: u32 = 4;
 pub const LANDLOCK_RESTRICT_SELF_TSYNC: u32 = 8;
+pub const LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS: u32 = 16;
 pub const LANDLOCK_ACCESS_FS_EXECUTE: u32 = 1;
 pub const LANDLOCK_ACCESS_FS_WRITE_FILE: u32 = 2;
 pub const LANDLOCK_ACCESS_FS_READ_FILE: u32 = 4;
@@ -30,6 +31,8 @@ pub const LANDLOCK_ACCESS_NET_BIND_UDP: u32 = 4;
 pub const LANDLOCK_ACCESS_NET_CONNECT_SEND_UDP: u32 = 8;
 pub const LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: u32 = 1;
 pub const LANDLOCK_SCOPE_SIGNAL: u32 = 2;
+pub const LANDLOCK_PERMISSION_NAMESPACE_USE: u32 = 1;
+pub const LANDLOCK_PERMISSION_CAPABILITY_USE: u32 = 2;
 pub type __s32 = ::std::os::raw::c_int;
 pub type __u64 = ::std::os::raw::c_ulonglong;
 #[repr(C)]
@@ -41,9 +44,12 @@ pub struct landlock_ruleset_attr {
     pub quiet_access_fs: __u64,
     pub quiet_access_net: __u64,
     pub quiet_scoped: __u64,
+    pub handled_permissions: __u64,
 }
 pub const landlock_rule_type_LANDLOCK_RULE_PATH_BENEATH: landlock_rule_type = 1;
 pub const landlock_rule_type_LANDLOCK_RULE_NET_PORT: landlock_rule_type = 2;
+pub const landlock_rule_type_LANDLOCK_RULE_NAMESPACE: landlock_rule_type = 3;
+pub const landlock_rule_type_LANDLOCK_RULE_CAPABILITY: landlock_rule_type = 4;
 pub type landlock_rule_type = ::std::os::raw::c_uint;
 #[repr(C, packed)]
 #[derive(Debug, Copy, Clone)]
@@ -56,4 +62,18 @@ pub struct landlock_path_beneath_attr {
 pub struct landlock_net_port_attr {
     pub allowed_access: __u64,
     pub port: __u64,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_namespace_attr {
+    pub permissions: __u64,
+    pub allowed_namespace_types: __u64,
+    pub quiet_namespace_types: __u64,
+}
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct landlock_capability_attr {
+    pub permissions: __u64,
+    pub allowed_capabilities: __u64,
+    pub quiet_capabilities: __u64,
 }

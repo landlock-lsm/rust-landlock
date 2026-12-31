@@ -286,6 +286,9 @@ impl RestrictSelf {
     /// `landlock_restrict_self()`.  See
     /// [`no_new_privs()`](Self::no_new_privs) to opt out.
     ///
+    /// `LANDLOCK_RESTRICT_SELF_NO_NEW_PRIVS` requires a ruleset, so this
+    /// domain-less builder keeps the `prctl(2)` path even on ABI v11+.
+    ///
     /// Returns a [`RestrictSelfStatus`] with the Landlock support status.
     /// Skips the restrict_self syscall if no flags are enforceable.
     pub fn apply(mut self) -> Result<RestrictSelfStatus, RulesetError> {
